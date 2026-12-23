@@ -1,0 +1,42 @@
+{% extends 'base.html' %}{% block title %}{{ 'Edit Part' if part else 'Add Spare Part' }}{% endblock %}{% block
+breadcrumb %}<a href="{{ url_for('parts_list') }}">Inventory</a> › {{ 'Edit Part' if part else 'Add Part' }}{% endblock
+%}
+{% block content %}<div class="page-heading">
+    <div>
+        <p class="eyebrow">INVENTORY ITEM</p>
+        <h1>{{ 'Edit spare part' if part else 'Add spare part' }}</h1>
+        <p class="muted">Maintain a searchable record for every spare part.</p>
+    </div><a class="btn btn-outline" href="{{ url_for('parts_list') }}">← Back to inventory</a>
+</div>
+<form method="post" class="panel form-panel">
+    <div class="form-grid two">
+        <label>Part number <input name="part_no" required maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\/\-]{1,31}"
+                title="Use 2–32 letters, numbers, dots, hyphens or slashes" value="{{ part.part_no if part else '' }}"
+                placeholder="e.g. OIL001"></label>
+        <label>Part name <input name="name" required maxlength="80" minlength="2" data-label-field
+                value="{{ part.name if part else '' }}" placeholder="e.g. Engine oil"></label>
+        <label>Brand<input name="brand" maxlength="50" data-label-field value="{{ part.brand if part else '' }}"
+                placeholder="e.g. Honda"></label>
+        <label>Category<input name="category" maxlength="60" data-label-field
+                value="{{ part.category if part else '' }}" placeholder="e.g. Engine / Electrical"></label>
+        <label>Unit<select name="unit">
+                <option value="pcs" {% if not part or part.unit=='pcs' %}selected{% endif %}>Pieces (pcs)</option>
+                <option value="bottle" {% if part and part.unit=='bottle' %}selected{% endif %}>Bottle</option>
+                <option value="set" {% if part and part.unit=='set' %}selected{% endif %}>Set</option>
+                <option value="litre" {% if part and part.unit=='litre' %}selected{% endif %}>Litre</option>
+                <option value="pair" {% if part and part.unit=='pair' %}selected{% endif %}>Pair</option>
+            </select></label>
+        <label>Purchase price (₹)<input type="number" step="0.01" min="0" max="100000000" name="purchase_price"
+                value="{{ part.purchase_price if part else '0.00' }}" required></label>
+        <label>Selling price (₹)<input type="number" step="0.01" min="0" max="100000000" name="sale_price"
+                value="{{ part.sale_price if part else '0.00' }}" required></label>
+        <label>Available stock <input type="number" step="1" min="0" max="999999" name="qty"
+                value="{{ part.qty if part else '0' }}" required><small class="field-help">Enter a whole-number
+                quantity. Changing existing stock records an adjustment.</small></label>
+        <label>Minimum stock level<input type="number" step="1" min="0" max="999999" name="min_qty"
+                value="{{ part.min_qty if part else '2' }}" required><small class="field-help">A low-stock alert appears
+                when stock reaches this level.</small></label>
+    </div>
+    <div class="form-actions"><a class="btn btn-outline" href="{{ url_for('parts_list') }}">Cancel</a><button
+            class="btn btn-primary" type="submit">Save spare part</button></div>
+</form>{% endblock %}

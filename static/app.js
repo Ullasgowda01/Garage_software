@@ -1,0 +1,283 @@
+(() => {
+  const money = (n) => `₹${(Number.isFinite(n) ? n : 0).toFixed(2)}`;
+  const numeric = (el) => Number.parseFloat(el?.value || "0") || 0;
+  let activeQuickPartSelect = null;
+
+  function updateRow(row) {
+    const select = row.querySelector(".part-select");
+    if (select) {
+      const option = select.options[select.selectedIndex];
+      const stockCell = row.querySelector(".available-cell");
+      if (stockCell) stockCell.textContent = select.value ? `${option.dataset.stock || 0} available` : "—";
+      const rateInput = row.querySelector('input[name$="rate"]');
+      if (select.value && rateInput && !rateInput.dataset.edited) {
+        rateInput.value = option.dataset.rate || "0";
+      }
+    }
+    const qty = row.querySelector('input[name$="qty"]');
+    const rate = row.querySelector('input[name$="rate"]');
+    const totalCell = row.querySelector(".line-total");
+    if (totalCell && qty && rate) totalCell.textContent = money(numeric(qty) * numeric(rate));
+  }
+
+  function updateGrandTotal(form) {
+    let total = 0;
+    form.querySelectorAll(".line-row").forEach((row) => {
+      const qty = row.querySelector('input[name$="qty"]');
+      const rate = row.querySelector('input[name$="rate"]');
+      if (qty && rate) total += numeric(qty) * numeric(rate);
+    });
+    form.querySelectorAll('input[name="labour_amount"]').forEach((el) => { total += numeric(el); });
+    const discount = form.querySelector("[data-discount]");
+    total = Math.max(0, total - numeric(discount));
+    const target = form.querySelector("#grand-total");
+    if (target) target.textContent = money(total);
+  }
+
+  function validateStock(form) {
+    const aggregate = new Map();
+    const messages = [];
+    form.querySelectorAll(".line-row").forEach((row) => {
+      const select = row.querySelector(".part-select");
+      const qty = row.querySelector('input[name$="qty"]');
+      if (!select || !select.value || !qty) return;
+      const option = select.options[select.selectedIndex];
+      const id = select.value;
+      const stock = Number.parseFloat(option.dataset.stock || "0");
+      const requested = numeric(qty);
+      if (!Number.isInteger(requested) || requested <= 0) messages.push(`Quantity for ${option.text} must be a whole number greater than zero.`);
+      aggregate.set(id, (aggregate.get(id) || 0) + requested);
+      if (form.action.includes("/sales/") || form.action.includes("/services/")) {
+        if (aggregate.get(id) > stock + 0.0001) messages.push(`Not enough stock for ${option.text}. Available: ${stock}.`);
+      }
+    });
+    if (messages.length) {
+      window.alert([...new Set(messages)].join("\n"));
+      return false;
+    }
+    return true;
+  }
+
+  function closeQuickPartModal() {
+    const modal = document.querySelector("[data-quick-part-modal]");
+    if (modal) modal.hidden = true;
+    activeQuickPartSelect = null;
+  }
+
+  function openQuickPartModal(select = null) {
+    const modal = document.querySelector("[data-quick-part-modal]");
+    if (!modal) return;
+    activeQuickPartSelect = select;
+    modal.hidden = false;
+    const status = modal.querySelector("[data-quick-part-status]");
+    if (status) status.textContent = "";
+    const firstInput = modal.querySelector('input[name="part_no"]');
+    firstInput?.focus();
+  }
+
+  function addQuickPartToPurchase(part) {
+    const purchaseForm = document.querySelector("form[data-quick-create-url]");
+    if (!purchaseForm) return;
+    const appendPartOption = (select) => {
+      if (!select || [...select.options].some((option) => option.value === String(part.id))) return;
+      const option = document.createElement("option");
+      option.value = String(part.id);
+      option.textContent = `${part.name} (${part.part_no})`;
+      option.dataset.stock = "0";
+      option.dataset.rate = String(part.purchase_price);
+      const createOption = [...select.options].find((item) => item.value === "__create__");
+      select.insertBefore(option, createOption || null);
+    };
+    purchaseForm.querySelectorAll(".part-select").forEach(appendPartOption);
+    const rowTemplate = document.getElementById("purchase-row-template");
+    if (rowTemplate) appendPartOption(rowTemplate.content.querySelector(".part-select"));
+
+    let select = activeQuickPartSelect;
+    if (!select || !select.isConnected) {
+      select = [...purchaseForm.querySelectorAll(".part-select")].find((item) => !item.value);
+    }
+    if (!select) {
+      const addButton = purchaseForm.querySelector('[data-add-row="purchase"]');
+      addButton?.click();
+      select = purchaseForm.querySelector("#purchase-rows .line-row:last-child .part-select");
+    }
+    if (select) {
+      select.value = String(part.id);
+      const row = select.closest(".line-row");
+      const qty = row?.querySelector('input[name="qty"]');
+      const rate = row?.querySelector('input[name="rate"]');
+      if (qty) qty.value = "1";
+      if (rate) {
+        rate.value = Number(part.purchase_price || 0).toFixed(2);
+        rate.dataset.edited = "1";
+      }
+      updateRow(row);
+      updateGrandTotal(purchaseForm);
+      qty?.focus();
+    }
+  }
+
+  function validateNameInput(input) {
+    const value = input.value.trim();
+    if (!value) {
+      input.setCustomValidity(input.required ? "This field is required." : "");
+      return;
+    }
+    const person = input.hasAttribute("data-person-name");
+    const valid = person
+      ? /^[\p{L}\p{M} .'-]+$/u.test(value)
+      : /^[\p{L}\p{M}\p{N} .,&'()\/+\-]+$/u.test(value);
+    input.setCustomValidity(valid ? "" : (person
+      ? "Use letters, spaces, dots, apostrophes or hyphens only."
+      : "Use letters, numbers, spaces and simple punctuation only."));
+  }
+
+  document.addEventListener("click", (event) => {
+    const add = event.target.closest("[data-add-row]");
+    if (add) {
+      const kind = add.dataset.addRow;
+      const template = document.getElementById(`${kind}-row-template`);
+      const target = document.getElementById(kind === "purchase" ? "purchase-rows" : kind === "sale" ? "sale-rows" : kind === "service-part" ? "service-part-rows" : "labour-rows");
+      if (template && target) {
+        target.appendChild(template.content.cloneNode(true));
+        const row = target.lastElementChild;
+        if (row) updateRow(row);
+        const form = add.closest("form");
+        if (form) updateGrandTotal(form);
+      }
+    }
+
+    const remove = event.target.closest("[data-remove-row]");
+    if (remove) {
+      const row = remove.closest("tr");
+      const body = row?.parentElement;
+      if (!row || !body) return;
+      if (body.children.length > 1) row.remove();
+      else {
+        row.querySelectorAll("input").forEach((input) => {
+          if (input.type === "number") input.value = input.name.includes("qty") ? "1" : "0";
+          else input.value = "";
+          delete input.dataset.edited;
+          input.setCustomValidity("");
+        });
+        const select = row.querySelector("select");
+        if (select) select.value = "";
+        const cell = row.querySelector(".available-cell");
+        if (cell) cell.textContent = "—";
+        updateRow(row);
+      }
+      const form = remove.closest("form");
+      if (form) updateGrandTotal(form);
+    }
+
+    if (event.target.closest("[data-open-quick-part]")) openQuickPartModal();
+    if (event.target.closest("[data-close-quick-part]")) closeQuickPartModal();
+
+    const dismiss = event.target.closest("[data-dismiss]");
+    if (dismiss) dismiss.closest(".flash")?.remove();
+
+    const toggle = event.target.closest("[data-menu-toggle]");
+    if (toggle) {
+      const sidebar = document.getElementById("sidebar");
+      sidebar?.classList.toggle("open");
+      toggle.setAttribute("aria-expanded", sidebar?.classList.contains("open") ? "true" : "false");
+    }
+  });
+
+  document.addEventListener("input", (event) => {
+    const input = event.target;
+    if (input.matches("[data-person-name], [data-label-field]")) validateNameInput(input);
+    const form = input.closest("[data-line-form]");
+    if (!form) return;
+    const row = input.closest(".line-row");
+    if (row) {
+      if (input.matches('input[name$="rate"]')) input.dataset.edited = "1";
+      updateRow(row);
+    }
+    updateGrandTotal(form);
+  });
+
+  document.addEventListener("change", (event) => {
+    const input = event.target;
+    if (input.matches("[data-person-name], [data-label-field]")) validateNameInput(input);
+    if (input.matches(".part-select") && input.value === "__create__") {
+      const select = input;
+      select.value = "";
+      openQuickPartModal(select);
+      return;
+    }
+    const form = input.closest("[data-line-form]");
+    if (!form) return;
+    const row = input.closest(".line-row");
+    if (row) {
+      if (input.matches(".part-select")) {
+        const rate = row.querySelector('input[name$="rate"]');
+        if (rate) delete rate.dataset.edited;
+      }
+      updateRow(row);
+    }
+    updateGrandTotal(form);
+  });
+
+  document.addEventListener("blur", (event) => {
+    if (event.target.matches("[data-vehicle-number]")) {
+      event.target.value = event.target.value.toUpperCase().replace(/[\s-]/g, "");
+    }
+    if (event.target.matches('input[type="tel"]')) {
+      event.target.value = event.target.value.trim().replace(/[\s()-]/g, "");
+    }
+  }, true);
+
+  document.querySelectorAll("[data-line-form]").forEach((form) => {
+    form.querySelectorAll(".line-row").forEach(updateRow);
+    updateGrandTotal(form);
+    form.addEventListener("submit", (event) => {
+      if (!validateStock(form)) {
+        event.preventDefault();
+        return;
+      }
+      const confirmMsg = form.dataset.confirmEdit;
+      if (confirmMsg && !window.confirm(confirmMsg)) {
+        event.preventDefault();
+      }
+    });
+  });
+
+  const quickPartForm = document.getElementById("quick-part-form");
+  if (quickPartForm) {
+    quickPartForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const status = quickPartForm.querySelector("[data-quick-part-status]");
+      const submit = quickPartForm.querySelector('button[type="submit"]');
+      const payload = Object.fromEntries(new FormData(quickPartForm).entries());
+      status.textContent = "Saving spare part…";
+      status.className = "modal-status";
+      submit.disabled = true;
+      try {
+        const response = await fetch(quickPartForm.dataset.url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "Could not create this spare part.");
+        addQuickPartToPurchase(result);
+        quickPartForm.reset();
+        closeQuickPartModal();
+        const notice = document.createElement("div");
+        notice.className = "flash success quick-create-success";
+        notice.textContent = `${result.name} was added. Enter the received quantity and save the purchase.`;
+        document.querySelector(".page-content")?.prepend(notice);
+      } catch (error) {
+        status.textContent = error.message || "Something went wrong. Please try again.";
+        status.classList.add("error");
+      } finally {
+        submit.disabled = false;
+      }
+    });
+  }
+
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeQuickPartModal();
+  });
+})();

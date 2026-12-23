@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>First-Time Setup | SWARNA GOWRI AUTO WORLD</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="invoice-page">
+  <main class="setup-shell">
+    <div class="panel form-panel">
+      <div class="setup-brand-header">
+        <div class="invoice-logo">SG</div>
+        <div>
+          <p class="eyebrow">FIRST-TIME OWNER SETUP</p>
+          <h1>Welcome to SWARNA GOWRI AUTO WORLD</h1>
+          <p class="muted">Configure your owner PIN, shop details and invoice preferences. All data stays locally on this computer.</p>
+        </div>
+      </div>
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+      <div class="flash-stack" role="status" aria-live="polite">
+        {% for category, message in messages %}
+        <div class="flash {{ category }}">{{ message }}</div>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% endwith %}
+
+      <form method="post" class="stack-form">
+        <div class="setup-step">
+          <h2>1. Create Owner PIN</h2>
+          <p class="muted small-copy">Protects shop settings, backup restoration and WhatsApp credentials. Stored as a salted hash (never plain text).</p>
+          <div class="form-grid two">
+            <label>Owner PIN (4–8 digits)<input name="owner_pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" required placeholder="e.g. 1234"></label>
+            <label>Confirm Owner PIN<input name="owner_pin_confirm" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" required placeholder="Re-enter PIN"></label>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+        <div class="setup-step">
+          <h2>2. Shop Details</h2>
+          <div class="form-grid two">
+            <label>Business name<input name="shop_name" value="{{ values.shop_name }}" required maxlength="100" data-label-field></label>
+            <label>Owner name<input name="owner_name" value="{{ values.owner_name }}" required maxlength="80" data-person-name></label>
+            <label class="span-2">Shop address<textarea name="shop_address" rows="2" maxlength="300">{{ values.shop_address }}</textarea></label>
+            <label>Primary contact number<input name="primary_phone" value="{{ values.primary_phone }}" maxlength="13" pattern="(?:\+91)?[6-9][0-9]{9}" placeholder="10-digit mobile"></label>
+            <label>Additional shop numbers<input name="shop_phone" value="{{ values.shop_phone }}" maxlength="40" placeholder="Comma-separated 10-digit numbers"></label>
+            <label class="span-2">Business type<input name="business_type" value="{{ values.business_type }}" maxlength="60" data-label-field></label>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+        <div class="setup-step">
+          <h2>3. Invoice Preferences</h2>
+          <label>Invoice footer note<input name="invoice_footer_note" value="{{ values.invoice_footer_note }}" maxlength="200"></label>
+        </div>
+
+        <div class="divider"></div>
+        <div class="setup-step">
+          <h2>4. WhatsApp Configuration (Optional — can be done later)</h2>
+          <p class="muted small-copy">You can skip this now and use billing, inventory and reports offline. Credentials are stored in Windows Credential Manager (status: {{ keyring.backend }}).</p>
+          <div class="form-grid two">
+            <label>WhatsApp Access Token (optional)<input name="whatsapp_access_token" type="password" autocomplete="off" placeholder="Leave blank to configure later"></label>
+            <label>WhatsApp Phone Number ID (optional)<input name="whatsapp_phone_number_id" autocomplete="off" placeholder="Leave blank to configure later"></label>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">Complete Setup &amp; Open Dashboard</button>
+        </div>
+      </form>
+    </div>
+  </main>
+</body>
+</html>

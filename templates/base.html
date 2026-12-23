@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#153f91">
+  <meta name="description"
+    content="SWARNA GOWRI AUTO WORLD — multi-brand two-wheeler spare parts, sales and vehicle service management.">
+  <title>{% block title %}Garage Management{% endblock %} | {{ shop.shop_name }}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script defer src="{{ url_for('static', filename='app.js') }}"></script>
+</head>
+
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="{{ url_for('dashboard') }}" aria-label="SWARNA GOWRI AUTO WORLD home">
+        <span class="brand-mark">SG</span>
+        <span><strong>SWARNA GOWRI</strong><small>AUTO WORLD</small></span>
+      </a>
+      <nav class="nav-menu" aria-label="Main navigation">
+        <div class="nav-label">OVERVIEW</div>
+        <a class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}"
+          href="{{ url_for('dashboard') }}"><span>▦</span> Dashboard</a>
+        <div class="nav-label">WORKSHOP</div>
+        <a class="nav-link {% if request.endpoint in ['parts_list','part_form'] %}active{% endif %}"
+          href="{{ url_for('parts_list') }}"><span>▣</span> Spare Parts & Stock</a>
+        <a class="nav-link {% if request.endpoint in ['purchase_new','purchases_list'] %}active{% endif %}"
+          href="{{ url_for('purchases_list') }}"><span>⇧</span> Purchase Entry</a>
+        <a class="nav-link {% if request.endpoint in ['sale_new','sales_list','sales_invoice'] %}active{% endif %}"
+          href="{{ url_for('sales_list') }}"><span>▤</span> Sales Billing</a>
+        <a class="nav-link {% if request.endpoint in ['service_new','services_list','service_invoice'] %}active{% endif %}"
+          href="{{ url_for('services_list') }}"><span>⚙</span> Service Billing</a>
+        <a class="nav-link {% if request.endpoint in ['customers_list','customer_detail'] %}active{% endif %}"
+          href="{{ url_for('customers_list') }}"><span>♙</span> Customers</a>
+        <div class="nav-label">ANALYSIS</div>
+        <a class="nav-link {% if request.endpoint == 'reports' %}active{% endif %}"
+          href="{{ url_for('reports') }}"><span>▥</span> Reports</a>
+        <a class="nav-link {% if request.endpoint == 'stock_movements' %}active{% endif %}"
+          href="{{ url_for('stock_movements') }}"><span>↔</span> Stock Movement</a>
+        <div class="nav-label">SETTINGS</div>
+        <a class="nav-link {% if request.endpoint == 'settings' %}active{% endif %}"
+          href="{{ url_for('settings') }}"><span>⚙</span> Shop & Backup Settings</a>
+        <a class="nav-link {% if request.endpoint == 'whatsapp_automation_settings' %}active{% endif %}"
+          href="{{ url_for('whatsapp_automation_settings') }}"><span>✉</span> WhatsApp Automation</a>
+      </nav>
+      {% if owner_has_pin and owner_unlocked %}
+      <div class="sidebar-bottom">
+        <form method="post" action="{{ url_for('owner_lock') }}">
+          <button type="submit" class="btn btn-outline btn-small" style="width:100%">Lock Owner Settings</button>
+        </form>
+        <div class="sidebar-version">Version {{ app_version }}</div>
+      </div>
+      {% else %}
+      <div class="sidebar-bottom"><div class="sidebar-version">Version {{ app_version }}</div></div>
+      {% endif %}
+    </aside>
+    <main class="main-area">
+      <header class="topbar">
+        <button class="mobile-menu" type="button" data-menu-toggle aria-label="Toggle menu"
+          aria-expanded="false">☰</button>
+        <div class="topbar-title"><a href="{{ url_for('dashboard') }}">{{ shop.shop_name }}</a> <span>›</span> {% block
+          breadcrumb %}Overview{% endblock %}</div>
+        <div class="topbar-right"><span class="today-chip">{{ today }}</span></div>
+      </header>
+      <section class="page-content">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}<div class="flash-stack" role="status" aria-live="polite">{% for category, message in messages
+          %}<div class="flash {{ category }}">{{ message }}<button type="button" aria-label="Dismiss"
+              data-dismiss>×</button></div>{% endfor %}</div>{% endif %}
+        {% endwith %}
+        {% block content %}{% endblock %}
+      </section>
+      <footer class="footer"><span>© {{ today[:4] }} {{ shop.shop_name }}</span><span>Service · Spares · Genuine
+          Care</span></footer>
+    </main>
+  </div>
+</body>
+
+</html>

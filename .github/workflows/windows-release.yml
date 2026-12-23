@@ -1,0 +1,31 @@
+name: Build Windows Desktop Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          architecture: "x64"
+      - name: Install NSIS
+        run: choco install nsis -y
+      - name: Download WebView2 Evergreen Bootstrapper
+        run: |
+          New-Item -ItemType Directory -Force -Path redist | Out-Null
+          Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile "redist\MicrosoftEdgeWebview2Setup.exe"
+      - name: Build Windows Release
+        shell: pwsh
+        run: .\build_windows.ps1
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwarnaGowriAutoWorld-Windows-x64
+          path: release/windows/

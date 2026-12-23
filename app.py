@@ -1,0 +1,2276 @@
+from __future__ import annotations
+
+import csv
+from contextlib import contextmanager
+import io
+import json
+import math
+import os
+import re
+import shutil
+import sqlite3
+import unicodedata
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from flask import (
+    Flask, Response, abort, flash, redirect, render_template, request,
+    jsonify, send_file, session, url_for,
+)
+
+from desktop.paths import ensure_data_layout, get_resource_root
+from invoice_pdf import generate_invoice_pdf, invoice_pdf_filename
+from owner_auth import generate_recovery_code, hash_pin, verify_pin, verify_recovery_code
+from revision_formatter import format_revision_for_display, values_equal
+from secrets_store import clear_all_whatsapp_secrets, get_keyring_status, get_secret, set_secret
+from version import APP_VERSION, SCHEMA_VERSION
+from whatsapp_service import (
+    WhatsAppCloudClient,
+    build_whatsapp_share_payload,
+    format_customer_name,
+    format_display_date,
+    format_rupees,
+    normalize_indian_mobile,
+    sanitize_message_text,
+)
+
+RESOURCE_DIR = get_resource_root()
+DATA_LAYOUT = ensure_data_layout()
+APP_DIR = RESOURCE_DIR
+INSTANCE_DIR = DATA_LAYOUT["data_root"]
+BACKUP_DIR = DATA_LAYOUT["backups_dir"]
+PDF_DIR = DATA_LAYOUT["invoices_dir"]
+EXPORTS_DIR = DATA_LAYOUT["exports_dir"]
+LOGS_DIR = DATA_LAYOUT["logs_dir"]
+DB_PATH = DATA_LAYOUT["db_path"]
+
+app = Flask(
+    __name__,
+    template_folder=str(RESOURCE_DIR / "templates"),
+    static_folder=str(RESOURCE_DIR / "static"),
+)
+app.secret_key = os.environ.get("GARAGE_SECRET_KEY") or os.urandom(24).hex()
+app.config["MAX_CONTENT_LENGTH"] = 8 * 1024 * 1024
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
+SCHEMA = """
+PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS parts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    part_no TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    brand TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    unit TEXT NOT NULL DEFAULT 'pcs',
+    purchase_price REAL NOT NULL DEFAULT 0,
+    sale_price REAL NOT NULL DEFAULT 0,
+    qty REAL NOT NULL DEFAULT 0,
+    min_qty REAL NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_parts_name ON parts(name);
+CREATE INDEX IF NOT EXISTS idx_parts_part_no ON parts(part_no);
+CREATE TABLE IF NOT EXISTS customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone);
+CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name);
+CREATE TABLE IF NOT EXISTS purchases (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    purchase_no TEXT NOT NULL UNIQUE,
+    purchase_date TEXT NOT NULL,
+    supplier_name TEXT NOT NULL DEFAULT '',
+    supplier_phone TEXT NOT NULL DEFAULT '',
+    supplier_invoice_no TEXT NOT NULL DEFAULT '',
+    subtotal REAL NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS purchase_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    purchase_id INTEGER NOT NULL REFERENCES purchases(id),
+    part_id INTEGER NOT NULL REFERENCES parts(id),
+    part_no_snapshot TEXT NOT NULL,
+    part_name_snapshot TEXT NOT NULL,
+    qty REAL NOT NULL,
+    rate REAL NOT NULL,
+    amount REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_no TEXT NOT NULL UNIQUE,
+    sale_date TEXT NOT NULL,
+    customer_id INTEGER REFERENCES customers(id),
+    customer_name TEXT NOT NULL DEFAULT '',
+    customer_phone TEXT NOT NULL DEFAULT '',
+    customer_address TEXT NOT NULL DEFAULT '',
+    subtotal REAL NOT NULL DEFAULT 0,
+    discount REAL NOT NULL DEFAULT 0,
+    advance REAL NOT NULL DEFAULT 0,
+    total REAL NOT NULL DEFAULT 0,
+    payment_mode TEXT NOT NULL DEFAULT 'Cash',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sale_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_id INTEGER NOT NULL REFERENCES sales(id),
+    part_id INTEGER NOT NULL REFERENCES parts(id),
+    part_no_snapshot TEXT NOT NULL,
+    part_name_snapshot TEXT NOT NULL,
+    qty REAL NOT NULL,
+    rate REAL NOT NULL,
+    amount REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS services (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    invoice_no TEXT NOT NULL UNIQUE,
+    job_card_no TEXT NOT NULL UNIQUE,
+    service_date TEXT NOT NULL,
+    customer_id INTEGER REFERENCES customers(id),
+    customer_name TEXT NOT NULL,
+    customer_phone TEXT NOT NULL DEFAULT '',
+    vehicle_no TEXT NOT NULL DEFAULT '',
+    vehicle_model TEXT NOT NULL DEFAULT '',
+    last_km TEXT NOT NULL DEFAULT '',
+    parts_cost REAL NOT NULL DEFAULT 0,
+    service_cost REAL NOT NULL DEFAULT 0,
+    discount REAL NOT NULL DEFAULT 0,
+    advance REAL NOT NULL DEFAULT 0,
+    total REAL NOT NULL DEFAULT 0,
+    payment_mode TEXT NOT NULL DEFAULT 'Cash',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS service_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    service_id INTEGER NOT NULL REFERENCES services(id),
+    item_type TEXT NOT NULL CHECK(item_type IN ('part','labour')),
+    part_id INTEGER REFERENCES parts(id),
+    item_name TEXT NOT NULL,
+    qty REAL NOT NULL DEFAULT 1,
+    rate REAL NOT NULL DEFAULT 0,
+    amount REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS stock_movements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    movement_date TEXT NOT NULL,
+    part_id INTEGER NOT NULL REFERENCES parts(id),
+    movement_type TEXT NOT NULL,
+    reference_no TEXT NOT NULL DEFAULT '',
+    qty_change REAL NOT NULL,
+    qty_before REAL NOT NULL,
+    qty_after REAL NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_movements_date ON stock_movements(movement_date);
+CREATE TABLE IF NOT EXISTS invoice_revisions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type TEXT NOT NULL CHECK(entity_type IN ('sales', 'service', 'purchase')),
+    entity_id INTEGER NOT NULL,
+    invoice_no TEXT NOT NULL,
+    revision_no INTEGER NOT NULL DEFAULT 1,
+    edited_at TEXT NOT NULL,
+    changed_fields TEXT NOT NULL DEFAULT '[]',
+    previous_values TEXT NOT NULL DEFAULT '{}',
+    new_values TEXT NOT NULL DEFAULT '{}',
+    previous_total REAL NOT NULL DEFAULT 0,
+    updated_total REAL NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_revisions_entity ON invoice_revisions(entity_type, entity_id);
+CREATE TABLE IF NOT EXISTS whatsapp_deliveries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entity_type TEXT NOT NULL CHECK(entity_type IN ('sales', 'service')),
+    entity_id INTEGER NOT NULL,
+    invoice_no TEXT NOT NULL,
+    recipient_phone TEXT NOT NULL DEFAULT '',
+    message_text TEXT NOT NULL DEFAULT '',
+    include_balance_due INTEGER NOT NULL DEFAULT 0,
+    use_template INTEGER NOT NULL DEFAULT 0,
+    template_name TEXT NOT NULL DEFAULT '',
+    media_id TEXT NOT NULL DEFAULT '',
+    wa_message_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Ready to send',
+    error_message TEXT NOT NULL DEFAULT '',
+    pdf_revision_no INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_wa_deliveries_entity ON whatsapp_deliveries(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_wa_deliveries_msg_id ON whatsapp_deliveries(wa_message_id);
+"""
+
+
+def connect() -> sqlite3.Connection:
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 15000")
+    return conn
+
+
+@contextmanager
+def db_conn():
+    conn = connect()
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def now_text() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def money(value: Any) -> float:
+    try:
+        result = float(value or 0)
+        return round(result, 2) if math.isfinite(result) else 0.0
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+
+
+def qty_value(value: Any) -> float:
+    """Spare-part quantities are counted in whole units, never thousandths."""
+    try:
+        raw = float(value or 0)
+        if not math.isfinite(raw) or raw < 0 or not raw.is_integer() or raw > 999999:
+            return -1
+        return int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return -1
+
+
+def amount_value(value: Any, label: str = "Amount") -> float:
+    """Parse a rupee amount with two decimal places and sane upper bounds."""
+    try:
+        raw = float(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError(f"{label} must be a valid number.")
+    if not math.isfinite(raw) or raw < 0 or raw > 100_000_000:
+        raise ValueError(f"{label} must be between ₹0 and ₹10,00,00,000.")
+    if round(raw, 2) != raw and abs(raw - round(raw, 2)) > 1e-8:
+        raise ValueError(f"{label} can have at most 2 decimal places.")
+    return round(raw, 2)
+
+
+def validate_person_name(value: str, label: str, required: bool = False) -> str:
+    value = str(value or "").strip()
+    if not value:
+        if required:
+            raise ValueError(f"{label} is required.")
+        return ""
+    if len(value) < 2 or len(value) > 80 or not any(ch.isalpha() for ch in value):
+        raise ValueError(f"Enter a valid {label.lower()} (2–80 characters).")
+    allowed_punctuation = set(" .'-")
+    if any(not (ch.isalpha() or unicodedata.category(ch).startswith("M") or ch in allowed_punctuation) for ch in value):
+        raise ValueError(f"{label} should contain letters, spaces, dots, apostrophes or hyphens only.")
+    return value
+
+
+def validate_label(value: str, label: str, required: bool = False, max_length: int = 100) -> str:
+    value = str(value or "").strip()
+    if not value:
+        if required:
+            raise ValueError(f"{label} is required.")
+        return ""
+    if len(value) > max_length or (required and len(value) < 2) or not any(ch.isalpha() for ch in value):
+        raise ValueError(f"Enter a valid {label.lower()} (2–{max_length} characters).")
+    allowed_punctuation = set(" 0123456789.&'()/+-_,-")
+    if any(not (ch.isalpha() or unicodedata.category(ch).startswith("M") or ch in allowed_punctuation) for ch in value):
+        raise ValueError(f"{label} contains unsupported characters.")
+    return value
+
+
+def validate_mobile(value: str, label: str = "Mobile number") -> str:
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    compact = re.sub(r"[\s()-]", "", value)
+    if compact.startswith("+91"):
+        compact = compact[3:]
+    elif compact.startswith("91") and len(compact) == 12:
+        compact = compact[2:]
+    if not re.fullmatch(r"[6-9][0-9]{9}", compact):
+        raise ValueError(f"{label} must be a valid 10-digit Indian mobile number starting with 6, 7, 8 or 9.")
+    return compact
+
+
+def validate_vehicle_number(value: str, required: bool = False) -> str:
+    value = str(value or "").strip().upper()
+    normalized = re.sub(r"[\s-]", "", value)
+    if not normalized:
+        if required:
+            raise ValueError("Vehicle registration number is required.")
+        return ""
+    standard = re.fullmatch(r"[A-Z]{2}[0-9]{1,2}[A-Z]{1,3}[0-9]{1,4}", normalized)
+    bharat = re.fullmatch(r"[0-9]{2}BH[0-9]{4}[A-Z]{1,2}", normalized)
+    if not (standard or bharat):
+        raise ValueError("Enter a valid vehicle number, for example KA16EX4663.")
+    return normalized
+
+
+def validate_kilometres(value: str) -> str:
+    value = str(value or "").strip()
+    if not value:
+        return ""
+    if not value.isdigit() or int(value) > 999999:
+        raise ValueError("Last KM reading must be a whole number between 0 and 999999.")
+    return str(int(value))
+
+
+ALLOWED_PAYMENT_MODES = ("Cash", "UPI", "Card", "Bank transfer", "Credit")
+
+
+def validate_iso_date(value: str, label: str = "Date", default_today: bool = False) -> str:
+    text = str(value or "").strip()
+    if not text:
+        if default_today:
+            return date.today().isoformat()
+        raise ValueError(f"{label} is required.")
+    try:
+        parsed = datetime.strptime(text, "%Y-%m-%d").date()
+        return parsed.isoformat()
+    except ValueError:
+        raise ValueError(f"Enter a valid {label.lower()} in YYYY-MM-DD format.")
+
+
+def validate_payment_mode(value: str) -> str:
+    mode = str(value or "Cash").strip() or "Cash"
+    if mode not in ALLOWED_PAYMENT_MODES:
+        raise ValueError("Select a valid payment mode.")
+    return mode
+
+
+def csv_safe(value: Any) -> Any:
+    """Prevent CSV formula injection in spreadsheet apps without altering numbers."""
+    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + value
+    return value
+
+
+def validate_part_number(value: str) -> str:
+    value = str(value or "").strip().upper()
+    if not re.fullmatch(r"[A-Z0-9][A-Z0-9._/-]{1,31}", value):
+        raise ValueError("Part number must be 2–32 characters and use letters, numbers, hyphens, dots or slashes.")
+    return value
+
+
+def get_setting(key: str, default: str = "") -> str:
+    with db_conn() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    with db_conn() as conn:
+        conn.execute(
+            "INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+
+
+def init_db() -> None:
+    with db_conn() as conn:
+        conn.executescript(SCHEMA)
+        for tbl in ("sales", "services", "purchases"):
+            cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+            if "updated_at" not in cols:
+                conn.execute(f"ALTER TABLE {tbl} ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+        cust_cols = {row["name"] for row in conn.execute("PRAGMA table_info(customers)").fetchall()}
+        if "whatsapp_consent" not in cust_cols:
+            conn.execute("ALTER TABLE customers ADD COLUMN whatsapp_consent INTEGER NOT NULL DEFAULT 0")
+
+        # Existing populated databases should not be blocked by first-time setup wizard
+        has_existing_data = (
+            conn.execute("SELECT COUNT(*) FROM parts").fetchone()[0] > 0
+            or conn.execute("SELECT COUNT(*) FROM sales").fetchone()[0] > 0
+            or conn.execute("SELECT COUNT(*) FROM services").fetchone()[0] > 0
+            or conn.execute("SELECT COUNT(*) FROM customers").fetchone()[0] > 0
+        )
+        defaults = {
+            "shop_name": "SWARNA GOWRI AUTO WORLD",
+            "owner_name": "SUPRITH MS",
+            "shop_address": "No. 264/1, Hosadurga Main Road, Belagur, Chitradurga District - 577597",
+            "shop_phone": "7676323591, 6363349479, 9035541635",
+            "primary_phone": "9740705685",
+            "business_type": "MULTI BRAND DEALER",
+            "invoice_footer_note": "Computer-generated invoice · Keep this bill for your records",
+            "cloud_backup_path": "",
+            "last_auto_backup_date": "",
+            "whatsapp_auto_send": "0",
+            "whatsapp_include_balance_default": "0",
+            "whatsapp_consent_default": "0",
+            "whatsapp_template_name": "",
+            "whatsapp_template_language": "en",
+            "whatsapp_webhook_receiver_url": "",
+            "whatsapp_webhook_sync_token": "",
+            "setup_completed": "1" if has_existing_data else "0",
+            "owner_pin_hash": "",
+            "owner_recovery_hash": "",
+            "app_version": APP_VERSION,
+        }
+        for key, value in defaults.items():
+            conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, value))
+        conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('app_version',?)", (APP_VERSION,))
+        current_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if current_ver < SCHEMA_VERSION:
+            conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
+
+
+def make_backup() -> Path:
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    destination = BACKUP_DIR / f"garage_backup_{stamp}.sqlite3"
+    counter = 1
+    while destination.exists():
+        destination = BACKUP_DIR / f"garage_backup_{stamp}_{counter}.sqlite3"
+        counter += 1
+    source_conn = connect()
+    target_conn = sqlite3.connect(destination)
+    try:
+        source_conn.backup(target_conn)
+        target_conn.commit()
+    finally:
+        target_conn.close()
+        source_conn.close()
+
+    cloud_folder = get_setting("cloud_backup_path", "").strip()
+    if cloud_folder:
+        try:
+            folder = Path(os.path.expandvars(os.path.expanduser(cloud_folder)))
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(destination, folder / destination.name)
+            set_setting("last_cloud_backup_status", f"Copied {destination.name}")
+        except Exception as exc:
+            app.logger.warning("Cloud-synced backup copy failed; local backup is safe: %s", exc)
+            set_setting("last_cloud_backup_status", f"Last copy failed: {exc}")
+    else:
+        set_setting("last_cloud_backup_status", "Cloud folder not configured")
+    # Retain the latest 45 local snapshots to avoid unlimited local growth.
+    old_files = sorted(BACKUP_DIR.glob("garage_backup_*.sqlite3"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for old in old_files[45:]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return destination
+
+
+def maybe_daily_backup() -> None:
+    today = date.today().isoformat()
+    if get_setting("last_auto_backup_date", "") == today:
+        return
+    try:
+        make_backup()
+        set_setting("last_auto_backup_date", today)
+    except Exception as exc:  # Keep the shop usable even if a backup destination is unavailable.
+        app.logger.warning("Automatic backup failed: %s", exc)
+
+
+@app.after_request
+def add_security_headers(response: Response) -> Response:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
+
+
+@app.before_request
+def daily_backup_check() -> None:
+    if request.endpoint not in {"static", "health", "whatsapp_webhook_verify", "whatsapp_webhook_events"}:
+        maybe_daily_backup()
+
+
+@app.before_request
+def setup_and_owner_gate():
+    if app.config.get("TESTING"):
+        return None
+    exempt = {"static", "health", "setup_wizard", "owner_unlock", "owner_lock", "owner_recover",
+              "whatsapp_webhook_verify", "whatsapp_webhook_events"}
+    if request.endpoint in exempt:
+        return None
+    if get_setting("setup_completed", "0") != "1":
+        return redirect(url_for("setup_wizard"))
+    protected = {"settings", "whatsapp_automation_settings", "whatsapp_test_connection",
+                 "whatsapp_send_test_pdf", "backup_restore"}
+    if request.endpoint in protected and get_setting("owner_pin_hash", ""):
+        if not session.get("owner_unlocked"):
+            return redirect(url_for("owner_unlock", next=request.full_path.rstrip("?")))
+    return None
+
+
+@app.context_processor
+def inject_shop_details():
+    keys = ["shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone", "business_type"]
+    return {
+        "shop": {key: get_setting(key, "") for key in keys},
+        "today": date.today().isoformat(),
+        "app_version": APP_VERSION,
+        "owner_has_pin": bool(get_setting("owner_pin_hash", "")),
+        "owner_unlocked": bool(session.get("owner_unlocked")),
+    }
+
+
+def get_shop_dict() -> dict[str, str]:
+    keys = ["shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone", "business_type"]
+    return {key: get_setting(key, "") for key in keys}
+
+
+def record_revision(
+    conn: sqlite3.Connection,
+    entity_type: str,
+    entity_id: int,
+    invoice_no: str,
+    old_values: dict[str, Any],
+    new_values: dict[str, Any],
+    previous_total: float,
+    updated_total: float,
+) -> int:
+    changed_fields = [k for k in new_values if not values_equal(k, old_values.get(k), new_values.get(k))]
+    current_rev = conn.execute(
+        "SELECT COALESCE(MAX(revision_no), 0) FROM invoice_revisions WHERE entity_type=? AND entity_id=?",
+        (entity_type, entity_id),
+    ).fetchone()[0]
+    # Do not create an empty revision record when nothing actually changed.
+    if not changed_fields:
+        return int(current_rev)
+    prev_diff = {k: old_values.get(k) for k in changed_fields}
+    new_diff = {k: new_values.get(k) for k in changed_fields}
+    next_rev = int(current_rev) + 1
+    conn.execute(
+        "INSERT INTO invoice_revisions(entity_type,entity_id,invoice_no,revision_no,edited_at,changed_fields,previous_values,new_values,previous_total,updated_total) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (
+            entity_type, entity_id, invoice_no, next_rev, now_text(),
+            json.dumps(changed_fields), json.dumps(prev_diff), json.dumps(new_diff),
+            round(float(previous_total), 2), round(float(updated_total), 2),
+        ),
+    )
+    return next_rev
+
+
+def get_revisions(conn: sqlite3.Connection, entity_type: str, entity_id: int) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        "SELECT * FROM invoice_revisions WHERE entity_type=? AND entity_id=? ORDER BY revision_no DESC, id DESC",
+        (entity_type, entity_id),
+    ).fetchall()
+    result = []
+    for row in rows:
+        formatted = format_revision_for_display(row)
+        if formatted is not None:
+            result.append(formatted)
+    return result
+
+
+def get_revision_count(conn: sqlite3.Connection, entity_type: str, entity_id: int) -> int:
+    return int(conn.execute(
+        "SELECT COALESCE(MAX(revision_no), 0) FROM invoice_revisions WHERE entity_type=? AND entity_id=?",
+        (entity_type, entity_id),
+    ).fetchone()[0])
+
+
+def ensure_invoice_pdf(kind: str, bill: Any, items: Any, revision_count: int = 0) -> Path:
+    return generate_invoice_pdf(kind, bill, items, get_shop_dict(), PDF_DIR, revision_count=revision_count)
+
+
+def get_whatsapp_deliveries(conn: sqlite3.Connection, entity_type: str, entity_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM whatsapp_deliveries WHERE entity_type=? AND entity_id=? ORDER BY id DESC LIMIT 10",
+        (entity_type, entity_id),
+    ).fetchall()
+
+
+def get_customer_consent(conn: sqlite3.Connection, customer_id: int | None) -> bool:
+    if not customer_id:
+        return False
+    row = conn.execute("SELECT whatsapp_consent FROM customers WHERE id=?", (customer_id,)).fetchone()
+    return bool(row and row["whatsapp_consent"])
+
+
+def get_invoice_whatsapp_context(conn: sqlite3.Connection, kind: str, bill: Any) -> dict[str, Any]:
+    client = WhatsAppCloudClient()
+    include_balance_default = get_setting("whatsapp_include_balance_default", "0") == "1"
+    share = build_whatsapp_share_payload(kind, bill, get_shop_dict(), include_balance_due=include_balance_default)
+    deliveries = get_whatsapp_deliveries(conn, kind, int(bill["id"]))
+    consent = get_customer_consent(conn, bill["customer_id"])
+    api_configured = client.is_configured()
+    if deliveries:
+        latest_status = deliveries[0]["status"]
+    elif not api_configured:
+        latest_status = "Not configured"
+    else:
+        latest_status = "Ready"
+    return {
+        "whatsapp": share,
+        "wa_deliveries": deliveries,
+        "wa_status": latest_status,
+        "wa_api_configured": api_configured,
+        "wa_auto_send": get_setting("whatsapp_auto_send", "0") == "1",
+        "wa_template_name": get_setting("whatsapp_template_name", ""),
+        "wa_template_language": get_setting("whatsapp_template_language", "en"),
+        "wa_customer_consent": consent,
+        "wa_include_balance_default": include_balance_default,
+        "wa_webhook_mode": bool(get_setting("whatsapp_webhook_receiver_url", "").strip()),
+    }
+
+
+def _template_body_params(kind: str, bill: Any, shop_name: str, include_balance_due: bool = False) -> list[str]:
+    customer_name = format_customer_name(bill["customer_name"])
+    raw_date = bill["service_date"] if kind == "service" else bill["sale_date"]
+    total = float(bill["total"] or 0)
+    params = [customer_name, str(bill["invoice_no"]), format_display_date(raw_date), format_rupees(total)]
+    if kind == "service" and bill["vehicle_no"]:
+        params.append(str(bill["vehicle_no"]))
+    if include_balance_due:
+        balance = max(total - float(bill["advance"] or 0), 0.0)
+        params.append(format_rupees(balance))
+    return params
+
+
+def attempt_whatsapp_delivery(
+    kind: str,
+    bill_id: int,
+    *,
+    message_text: str | None = None,
+    include_balance_due: bool = False,
+    use_template: bool = False,
+    template_name: str = "",
+) -> dict[str, Any]:
+    """Generate latest PDF and send via WhatsApp Cloud API. Records status cleanly; never throws."""
+    table = "services" if kind == "service" else "sales"
+    items_table = "service_items" if kind == "service" else "sale_items"
+    fk_col = "service_id" if kind == "service" else "sale_id"
+    with db_conn() as conn:
+        bill = conn.execute(f"SELECT * FROM {table} WHERE id=?", (bill_id,)).fetchone()
+        if not bill:
+            return {"ok": False, "status": "Failed", "error": "Invoice not found."}
+        items = conn.execute(f"SELECT * FROM {items_table} WHERE {fk_col}=? ORDER BY id", (bill_id,)).fetchall()
+        rev_count = get_revision_count(conn, kind, bill_id)
+
+    shop = get_shop_dict()
+    pdf_path = ensure_invoice_pdf(kind, bill, items, revision_count=rev_count)
+    filename = invoice_pdf_filename(bill["invoice_no"], rev_count)
+
+    client = WhatsAppCloudClient()
+    share = build_whatsapp_share_payload(kind, bill, shop, include_balance_due=include_balance_due)
+    final_message = sanitize_message_text(message_text) if (message_text and message_text.strip()) else share["message"]
+    e164, _ = normalize_indian_mobile(str(bill["customer_phone"] or ""))
+    resolved_template = (template_name or get_setting("whatsapp_template_name", "")).strip()
+    template_lang = get_setting("whatsapp_template_language", "en").strip() or "en"
+    ts = now_text()
+
+    if not client.is_configured():
+        with db_conn() as conn:
+            conn.execute(
+                "INSERT INTO whatsapp_deliveries(entity_type,entity_id,invoice_no,recipient_phone,message_text,include_balance_due,use_template,template_name,status,error_message,pdf_revision_no,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (kind, bill_id, bill["invoice_no"], e164 or str(bill["customer_phone"] or ""), final_message,
+                 int(include_balance_due), int(use_template), resolved_template,
+                 "Not configured", "WhatsApp Business Cloud API credentials are not configured.", rev_count, ts, ts),
+            )
+        return {"ok": False, "status": "Not configured", "error": "WhatsApp Business Cloud API credentials are not configured."}
+
+    # Prevent accidental duplicate sends of the same invoice revision within 30 seconds
+    with db_conn() as conn:
+        recent = conn.execute(
+            "SELECT id, status, created_at FROM whatsapp_deliveries WHERE entity_type=? AND entity_id=? AND pdf_revision_no=? AND recipient_phone=? AND status IN ('Uploading','Sending','Accepted by WhatsApp','Awaiting delivery confirmation','Sent','Delivered','Read') ORDER BY id DESC LIMIT 1",
+            (kind, bill_id, rev_count, e164 or str(bill["customer_phone"] or "")),
+        ).fetchone()
+    if recent:
+        try:
+            elapsed = (datetime.now() - datetime.strptime(recent["created_at"], "%Y-%m-%d %H:%M:%S")).total_seconds()
+        except ValueError:
+            elapsed = 999
+        if elapsed < 30:
+            return {
+                "ok": False,
+                "status": recent["status"],
+                "error": "This invoice was already sent moments ago. Please wait before sending again to avoid duplicates.",
+                "duplicate_blocked": True,
+            }
+
+    with db_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO whatsapp_deliveries(entity_type,entity_id,invoice_no,recipient_phone,message_text,include_balance_due,use_template,template_name,status,error_message,pdf_revision_no,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (kind, bill_id, bill["invoice_no"], e164 or str(bill["customer_phone"] or ""), final_message,
+             int(include_balance_due), int(use_template), resolved_template,
+             "Uploading", "", rev_count, ts, ts),
+        )
+        delivery_id = int(cur.lastrowid)
+
+    result = client.send_invoice_pdf(
+        to_phone=str(bill["customer_phone"] or ""),
+        pdf_path=pdf_path,
+        filename=filename,
+        caption=final_message,
+        use_template=use_template,
+        template_name=resolved_template,
+        language_code=template_lang,
+        template_body_params=_template_body_params(kind, bill, shop["shop_name"], include_balance_due) if use_template else None,
+    )
+    with db_conn() as conn:
+        conn.execute(
+            "UPDATE whatsapp_deliveries SET media_id=?, wa_message_id=?, status=?, error_message=?, updated_at=? WHERE id=?",
+            (result["media_id"], result["wa_message_id"], result["status"], result["error"], now_text(), delivery_id),
+        )
+    return {**result, "delivery_id": delivery_id}
+
+
+def next_number(prefix: str, table: str, column: str) -> str:
+    year = date.today().year
+    with db_conn() as conn:
+        rows = conn.execute(f"SELECT {column} FROM {table} WHERE {column} LIKE ?", (f"{prefix}-{year}-%",)).fetchall()
+    highest = 0
+    for row in rows:
+        try:
+            highest = max(highest, int(row[0].rsplit("-", 1)[1]))
+        except (ValueError, IndexError):
+            continue
+    return f"{prefix}-{year}-{highest + 1:04d}"
+
+
+def find_or_create_customer(
+    name: str,
+    phone: str,
+    address: str = "",
+    conn: sqlite3.Connection | None = None,
+    whatsapp_consent: bool | None = None,
+) -> int | None:
+    name, phone, address = name.strip(), phone.strip(), address.strip()
+    if not name and not phone:
+        return None
+    if conn is None:
+        with db_conn() as owned_conn:
+            return find_or_create_customer(name, phone, address, owned_conn, whatsapp_consent=whatsapp_consent)
+    row = None
+    if phone:
+        row = conn.execute("SELECT id,name,whatsapp_consent FROM customers WHERE phone=? ORDER BY id DESC LIMIT 1", (phone,)).fetchone()
+    if row:
+        customer_id = row["id"]
+        consent_val = int(bool(whatsapp_consent)) if whatsapp_consent is not None else int(row["whatsapp_consent"] or 0)
+        conn.execute(
+            "UPDATE customers SET name=?, address=CASE WHEN ?='' THEN address ELSE ? END, whatsapp_consent=?, updated_at=? WHERE id=?",
+            (name or row["name"], address, address, consent_val, now_text(), customer_id),
+        )
+        return customer_id
+    cur = conn.execute(
+        "INSERT INTO customers(name,phone,address,whatsapp_consent,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+        (name or "Customer", phone, address, int(bool(whatsapp_consent)), now_text(), now_text()),
+    )
+    return int(cur.lastrowid)
+
+
+def record_stock_movement(conn: sqlite3.Connection, part_id: int, movement_type: str,
+                          reference: str, change: float, before: float, after: float, note: str = "",
+                          movement_date: str | None = None) -> None:
+    conn.execute(
+        "INSERT INTO stock_movements(movement_date,part_id,movement_type,reference_no,qty_change,qty_before,qty_after,note) VALUES(?,?,?,?,?,?,?,?)",
+        (movement_date or date.today().isoformat(), part_id, movement_type, reference, change, before, after, note),
+    )
+
+
+def parse_part_rows(form, prefix: str = "") -> list[tuple[int, float, float]]:
+    ids = form.getlist(prefix + "part_id")
+    quantities = form.getlist(prefix + "qty")
+    rates = form.getlist(prefix + "rate")
+    result: list[tuple[int, float, float]] = []
+    for part_id, qty, rate in zip(ids, quantities, rates):
+        if not part_id:
+            continue
+        q = qty_value(qty)
+        r = amount_value(rate, "Rate")
+        if q <= 0:
+            raise ValueError("Quantity must be a whole number between 1 and 999999.")
+        try:
+            selected_part_id = int(part_id)
+        except (TypeError, ValueError):
+            raise ValueError("Select a valid spare part.")
+        if selected_part_id <= 0:
+            raise ValueError("Select a valid spare part.")
+        result.append((selected_part_id, q, r))
+    if not result:
+        raise ValueError("Add at least one spare part before saving.")
+    return result
+
+
+def get_part(part_id: int):
+    with db_conn() as conn:
+        return conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "database": "local SQLite"}
+
+
+@app.get("/")
+def dashboard():
+    today = date.today().isoformat()
+    with db_conn() as conn:
+        sales = conn.execute("SELECT COALESCE(SUM(total),0) v, COUNT(*) n FROM sales WHERE sale_date=?", (today,)).fetchone()
+        services = conn.execute("SELECT COALESCE(SUM(total),0) v, COUNT(*) n FROM services WHERE service_date=?", (today,)).fetchone()
+        purchases = conn.execute("SELECT COALESCE(SUM(subtotal),0) v, COUNT(*) n FROM purchases WHERE purchase_date=?", (today,)).fetchone()
+        stock = conn.execute("SELECT COUNT(*) n, COALESCE(SUM(qty*purchase_price),0) v FROM parts").fetchone()
+        low = conn.execute("SELECT * FROM parts WHERE qty<=min_qty ORDER BY qty ASC, name LIMIT 8").fetchall()
+        low_count = conn.execute("SELECT COUNT(*) FROM parts WHERE qty<=min_qty").fetchone()[0]
+        recent_sales = conn.execute("SELECT id,invoice_no,sale_date,customer_name,total FROM sales ORDER BY id DESC LIMIT 5").fetchall()
+        recent_services = conn.execute("SELECT id,invoice_no,service_date,customer_name,vehicle_no,total FROM services ORDER BY id DESC LIMIT 5").fetchall()
+    backup_files = sorted(BACKUP_DIR.glob("garage_backup_*.sqlite3"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return render_template("dashboard.html", sales=sales, services=services, purchases=purchases,
+                           stock=stock, low=low, low_count=low_count, recent_sales=recent_sales,
+                           recent_services=recent_services, backups=backup_files[:3])
+
+
+@app.get("/parts")
+def parts_list():
+    q = request.args.get("q", "").strip()
+    low_only = request.args.get("low", "") == "1"
+    sql = "SELECT * FROM parts WHERE 1=1"
+    params: list[Any] = []
+    if q:
+        sql += " AND (part_no LIKE ? OR name LIKE ? OR brand LIKE ? OR category LIKE ?)"
+        params.extend([f"%{q}%"] * 4)
+    if low_only:
+        sql += " AND qty<=min_qty"
+    sql += " ORDER BY name COLLATE NOCASE"
+    with db_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return render_template("parts.html", parts=rows, q=q, low_only=low_only)
+
+
+@app.route("/parts/new", methods=["GET", "POST"])
+@app.route("/parts/<int:part_id>/edit", methods=["GET", "POST"])
+def part_form(part_id: int | None = None):
+    part = get_part(part_id) if part_id else None
+    if part_id and not part:
+        abort(404)
+    if request.method == "POST":
+        try:
+            part_no = validate_part_number(request.form.get("part_no", ""))
+            name = validate_label(request.form.get("name", ""), "Part name", required=True, max_length=80)
+            brand = validate_label(request.form.get("brand", ""), "Brand", max_length=50)
+            category = validate_label(request.form.get("category", ""), "Category", max_length=60)
+            unit = request.form.get("unit", "pcs").strip() or "pcs"
+            if unit not in {"pcs", "bottle", "set", "litre", "pair"}:
+                raise ValueError("Choose a valid stock unit.")
+            purchase_price = amount_value(request.form.get("purchase_price"), "Purchase price")
+            sale_price = amount_value(request.form.get("sale_price"), "Selling price")
+            qty, min_qty = qty_value(request.form.get("qty")), qty_value(request.form.get("min_qty"))
+            if qty < 0 or min_qty < 0:
+                raise ValueError("Stock and minimum stock must be whole numbers between 0 and 999999.")
+        except ValueError as exc:
+            flash(str(exc), "error")
+            return render_template("part_form.html", part=part)
+        try:
+            with db_conn() as conn:
+                if part:
+                    before = float(part["qty"])
+                    conn.execute(
+                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,updated_at=? WHERE id=?",
+                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, now_text(), part_id),
+                    )
+                    change = round(qty - before, 3)
+                    if change:
+                        record_stock_movement(conn, part_id, "ADJUSTMENT", "MANUAL", change, before, qty, "Manual stock correction")
+                else:
+                    cur = conn.execute(
+                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, now_text(), now_text()),
+                    )
+                    new_id = int(cur.lastrowid)
+                    if qty:
+                        record_stock_movement(conn, new_id, "OPENING", "OPENING", qty, 0, qty, "Opening stock")
+            flash("Spare part saved successfully.", "success")
+            return redirect(url_for("parts_list"))
+        except sqlite3.IntegrityError:
+            flash("That part number already exists. Use a unique part number.", "error")
+    return render_template("part_form.html", part=part)
+
+
+@app.post("/api/parts/quick-create")
+def quick_create_part():
+    """Create a catalogue item from the purchase form, then let the purchase add stock."""
+    data = request.get_json(silent=True) or request.form
+    try:
+        part_no = validate_part_number(data.get("part_no", ""))
+        name = validate_label(data.get("name", ""), "Part name", required=True, max_length=80)
+        brand = validate_label(data.get("brand", ""), "Brand", max_length=50)
+        category = validate_label(data.get("category", ""), "Category", max_length=60)
+        unit = (data.get("unit", "pcs") or "pcs").strip()
+        if unit not in {"pcs", "bottle", "set", "litre", "pair"}:
+            raise ValueError("Choose a valid stock unit.")
+        purchase_price = amount_value(data.get("purchase_price"), "Purchase price")
+        sale_price = amount_value(data.get("sale_price"), "Selling price")
+        with db_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (part_no, name, brand, category, unit, purchase_price, sale_price, 0, 2, now_text(), now_text()),
+            )
+            part_id = int(cur.lastrowid)
+        return jsonify({
+            "id": part_id, "part_no": part_no, "name": name, "brand": brand,
+            "category": category, "unit": unit, "qty": 0,
+            "purchase_price": purchase_price, "sale_price": sale_price,
+        }), 201
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except sqlite3.IntegrityError:
+        return jsonify({"error": "That part number already exists. Search for it in the list or use a different part number."}), 409
+
+
+@app.get("/purchases")
+def purchases_list():
+    with db_conn() as conn:
+        rows = conn.execute("SELECT * FROM purchases ORDER BY purchase_date DESC,id DESC LIMIT 100").fetchall()
+    return render_template("purchases.html", purchases=rows)
+
+
+@app.route("/purchases/new", methods=["GET", "POST"])
+def purchase_new():
+    with db_conn() as conn:
+        parts = conn.execute("SELECT * FROM parts ORDER BY name").fetchall()
+    if request.method == "POST":
+        try:
+            rows = parse_part_rows(request.form)
+            supplier = validate_label(request.form.get("supplier_name", ""), "Supplier name", required=True, max_length=100)
+            phone = validate_mobile(request.form.get("supplier_phone", ""), "Supplier mobile")
+            invoice_ref = request.form.get("supplier_invoice_no", "").strip()
+            if len(invoice_ref) > 60:
+                raise ValueError("Supplier invoice reference must be 60 characters or fewer.")
+            purchase_date = validate_iso_date(request.form.get("purchase_date", ""), "Purchase date", default_today=True)
+            notes = request.form.get("notes", "").strip()[:500]
+            subtotal = round(sum(q * r for _, q, r in rows), 2)
+            purchase_no = next_number("PUR", "purchases", "purchase_no")
+            with db_conn() as conn:
+                cur = conn.execute(
+                    "INSERT INTO purchases(purchase_no,purchase_date,supplier_name,supplier_phone,supplier_invoice_no,subtotal,notes,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                    (purchase_no, purchase_date, supplier, phone, invoice_ref, subtotal, notes, now_text()),
+                )
+                purchase_id = int(cur.lastrowid)
+                for part_id, qty, rate in rows:
+                    part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
+                    if not part:
+                        raise ValueError("A selected part no longer exists. Refresh and try again.")
+                    before, after = float(part["qty"]), round(float(part["qty"]) + qty, 3)
+                    amount = round(qty * rate, 2)
+                    conn.execute(
+                        "INSERT INTO purchase_items(purchase_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
+                        (purchase_id, part_id, part["part_no"], part["name"], qty, rate, amount),
+                    )
+                    conn.execute("UPDATE parts SET qty=?,purchase_price=?,updated_at=? WHERE id=?", (after, rate, now_text(), part_id))
+                    record_stock_movement(conn, part_id, "PURCHASE", purchase_no, qty, before, after, "Stock received", purchase_date)
+            flash(f"Purchase {purchase_no} saved. Stock has been increased automatically.", "success")
+            return redirect(url_for("purchases_list"))
+        except (ValueError, sqlite3.Error) as exc:
+            flash(str(exc), "error")
+    return render_template("purchase_form.html", parts=parts, purchase=None, purchase_items=[], revisions=[])
+
+
+@app.route("/purchases/<int:purchase_id>/edit", methods=["GET", "POST"])
+def purchase_edit(purchase_id: int):
+    with db_conn() as conn:
+        purchase = conn.execute("SELECT * FROM purchases WHERE id=?", (purchase_id,)).fetchone()
+        if not purchase:
+            abort(404)
+        purchase_items = conn.execute("SELECT * FROM purchase_items WHERE purchase_id=? ORDER BY id", (purchase_id,)).fetchall()
+        parts = conn.execute("SELECT * FROM parts ORDER BY name").fetchall()
+        revisions = get_revisions(conn, "purchase", purchase_id)
+
+    if request.method == "POST":
+        try:
+            rows = parse_part_rows(request.form)
+            supplier = validate_label(request.form.get("supplier_name", ""), "Supplier name", required=True, max_length=100)
+            phone = validate_mobile(request.form.get("supplier_phone", ""), "Supplier mobile")
+            invoice_ref = request.form.get("supplier_invoice_no", "").strip()
+            if len(invoice_ref) > 60:
+                raise ValueError("Supplier invoice reference must be 60 characters or fewer.")
+            purchase_date = validate_iso_date(request.form.get("purchase_date") or purchase["purchase_date"], "Purchase date")
+            notes = request.form.get("notes", "").strip()[:500]
+            subtotal = round(sum(q * r for _, q, r in rows), 2)
+            purchase_no = purchase["purchase_no"]
+
+            with db_conn() as conn:
+                old_items = conn.execute("SELECT * FROM purchase_items WHERE purchase_id=? ORDER BY id", (purchase_id,)).fetchall()
+                # 1. Reverse original received quantities
+                for old in old_items:
+                    part = conn.execute("SELECT * FROM parts WHERE id=?", (old["part_id"],)).fetchone()
+                    if not part:
+                        raise ValueError("A part from the original purchase no longer exists.")
+                    before = float(part["qty"])
+                    after = round(before - float(old["qty"]), 3)
+                    conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (after, now_text(), old["part_id"]))
+                    record_stock_movement(
+                        conn, old["part_id"], "PURCHASE_REVERSAL", purchase_no,
+                        -float(old["qty"]), before, after,
+                        f"Reversed for edit of {purchase_no}", purchase_date,
+                    )
+
+                # 2. Apply edited purchased quantities
+                conn.execute("DELETE FROM purchase_items WHERE purchase_id=?", (purchase_id,))
+                touched_part_ids = {old["part_id"] for old in old_items}
+                for part_id, qty, rate in rows:
+                    part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
+                    if not part:
+                        raise ValueError("A selected part no longer exists. Refresh and try again.")
+                    before = float(part["qty"])
+                    after = round(before + qty, 3)
+                    amount = round(qty * rate, 2)
+                    conn.execute(
+                        "INSERT INTO purchase_items(purchase_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
+                        (purchase_id, part_id, part["part_no"], part["name"], qty, rate, amount),
+                    )
+                    conn.execute("UPDATE parts SET qty=?,purchase_price=?,updated_at=? WHERE id=?", (after, rate, now_text(), part_id))
+                    record_stock_movement(conn, part_id, "PURCHASE", purchase_no, qty, before, after, f"Updated purchase {purchase_no}", purchase_date)
+                    touched_part_ids.add(part_id)
+
+                # 3. Ensure no affected part ends up with negative inventory
+                for pid in touched_part_ids:
+                    p_row = conn.execute("SELECT name, qty FROM parts WHERE id=?", (pid,)).fetchone()
+                    if p_row and float(p_row["qty"]) < 0:
+                        raise ValueError(f"Cannot reduce purchase for {p_row['name']}: resulting stock would be negative ({p_row['qty']:g}).")
+
+                old_snapshot = {
+                    "supplier_name": purchase["supplier_name"],
+                    "supplier_phone": purchase["supplier_phone"],
+                    "supplier_invoice_no": purchase["supplier_invoice_no"],
+                    "purchase_date": purchase["purchase_date"],
+                    "notes": purchase["notes"],
+                    "items": [{"name": it["part_name_snapshot"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in old_items],
+                    "subtotal": float(purchase["subtotal"]),
+                }
+                conn.execute(
+                    "UPDATE purchases SET purchase_date=?,supplier_name=?,supplier_phone=?,supplier_invoice_no=?,subtotal=?,notes=?,updated_at=? WHERE id=?",
+                    (purchase_date, supplier, phone, invoice_ref, subtotal, notes, now_text(), purchase_id),
+                )
+                new_items = conn.execute("SELECT * FROM purchase_items WHERE purchase_id=? ORDER BY id", (purchase_id,)).fetchall()
+                new_snapshot = {
+                    "supplier_name": supplier,
+                    "supplier_phone": phone,
+                    "supplier_invoice_no": invoice_ref,
+                    "purchase_date": purchase_date,
+                    "notes": notes,
+                    "items": [{"name": it["part_name_snapshot"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in new_items],
+                    "subtotal": subtotal,
+                }
+                prev_rev = get_revision_count(conn, "purchase", purchase_id)
+                new_rev = record_revision(conn, "purchase", purchase_id, purchase_no, old_snapshot, new_snapshot, float(purchase["subtotal"]), subtotal)
+
+            if new_rev > prev_rev:
+                flash("Purchase updated successfully.", "success")
+            else:
+                flash("No changes detected. Purchase remains unchanged.", "info")
+            return redirect(url_for("purchase_edit", purchase_id=purchase_id))
+        except (ValueError, sqlite3.Error) as exc:
+            flash(f"Changes could not be saved. No stock changes were applied. {exc}", "error")
+    return render_template("purchase_form.html", parts=parts, purchase=purchase, purchase_items=purchase_items, revisions=revisions)
+
+
+@app.get("/sales")
+def sales_list():
+    with db_conn() as conn:
+        rows = conn.execute("SELECT * FROM sales ORDER BY sale_date DESC,id DESC LIMIT 100").fetchall()
+    return render_template("sales.html", sales=rows)
+
+
+@app.route("/sales/new", methods=["GET", "POST"])
+def sale_new():
+    with db_conn() as conn:
+        parts = conn.execute("SELECT * FROM parts WHERE qty>0 ORDER BY name").fetchall()
+    if request.method == "POST":
+        try:
+            rows = parse_part_rows(request.form)
+            customer_name = validate_person_name(request.form.get("customer_name", ""), "Customer name")
+            customer_phone = validate_mobile(request.form.get("customer_phone", ""), "Customer mobile")
+            customer_address = request.form.get("customer_address", "").strip()[:300]
+            discount = amount_value(request.form.get("discount"), "Discount")
+            advance = amount_value(request.form.get("advance"), "Advance")
+            sale_date = validate_iso_date(request.form.get("sale_date", ""), "Invoice date", default_today=True)
+            payment_mode = validate_payment_mode(request.form.get("payment_mode", "Cash"))
+            notes = request.form.get("notes", "").strip()[:500]
+            if any(r <= 0 for _, _, r in rows):
+                raise ValueError("Selling rate must be greater than ₹0.")
+            subtotal = round(sum(q * r for _, q, r in rows), 2)
+            if discount > subtotal:
+                raise ValueError("Discount cannot be greater than the bill subtotal.")
+            total = round(max(0, subtotal - discount), 2)
+            if advance > total:
+                raise ValueError("Advance received cannot be greater than the final bill total.")
+            invoice_no = next_number("SAL", "sales", "invoice_no")
+            whatsapp_consent = request.form.get("whatsapp_consent") == "1"
+            with db_conn() as conn:
+                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
+                cur = conn.execute(
+                    "INSERT INTO sales(invoice_no,sale_date,customer_id,customer_name,customer_phone,customer_address,subtotal,discount,advance,total,payment_mode,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (invoice_no, sale_date, customer_id, customer_name, customer_phone, customer_address, subtotal, discount, advance, total, payment_mode, notes, now_text()),
+                )
+                sale_id = int(cur.lastrowid)
+                for part_id, qty, rate in rows:
+                    part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
+                    if not part:
+                        raise ValueError("A selected part no longer exists. Refresh and try again.")
+                    before = float(part["qty"])
+                    if qty > before:
+                        raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
+                    after = round(before - qty, 3)
+                    amount = round(qty * rate, 2)
+                    conn.execute(
+                        "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
+                        (sale_id, part_id, part["part_no"], part["name"], qty, rate, amount),
+                    )
+                    conn.execute("UPDATE parts SET qty=?,updated_at=? WHERE id=?", (after, now_text(), part_id))
+                    record_stock_movement(conn, part_id, "SALE", invoice_no, -qty, before, after, "Sold to customer", sale_date)
+                bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
+                items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
+            ensure_invoice_pdf("sales", bill, items, revision_count=0)
+            flash(f"Sales invoice {invoice_no} created. Stock deducted automatically.", "success")
+            if get_setting("whatsapp_auto_send", "0") == "1" and whatsapp_consent and customer_phone:
+                wa_res = attempt_whatsapp_delivery(
+                    "sales", sale_id,
+                    include_balance_due=get_setting("whatsapp_include_balance_default", "0") == "1",
+                    use_template=bool(get_setting("whatsapp_template_name", "").strip()),
+                )
+                if wa_res.get("ok"):
+                    flash("WhatsApp PDF invoice sent via Business Cloud API.", "success")
+                elif wa_res.get("status") == "Not configured":
+                    flash("WhatsApp auto-send is enabled, but API credentials are not configured yet.", "info")
+                else:
+                    flash(f"Invoice saved, but WhatsApp PDF delivery failed: {wa_res.get('error')}", "error")
+            return redirect(url_for("sales_invoice", sale_id=sale_id))
+        except (ValueError, sqlite3.Error) as exc:
+            flash(str(exc), "error")
+    return render_template("sale_form.html", parts=parts, bill=None, bill_items=[], revisions=[])
+
+
+@app.route("/sales/<int:sale_id>/edit", methods=["GET", "POST"])
+def sale_edit(sale_id: int):
+    with db_conn() as conn:
+        bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
+        if not bill:
+            abort(404)
+        bill_items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
+        existing_ids = {int(it["part_id"]) for it in bill_items}
+        all_parts = conn.execute("SELECT * FROM parts ORDER BY name").fetchall()
+        parts = [p for p in all_parts if float(p["qty"]) > 0 or int(p["id"]) in existing_ids]
+        revisions = get_revisions(conn, "sales", sale_id)
+
+    qty_by_part: dict[int, float] = {}
+    for it in bill_items:
+        pid = int(it["part_id"])
+        qty_by_part[pid] = qty_by_part.get(pid, 0.0) + float(it["qty"])
+
+    if request.method == "POST":
+        try:
+            rows = parse_part_rows(request.form)
+            customer_name = validate_person_name(request.form.get("customer_name", ""), "Customer name")
+            customer_phone = validate_mobile(request.form.get("customer_phone", ""), "Customer mobile")
+            customer_address = request.form.get("customer_address", "").strip()[:300]
+            discount = amount_value(request.form.get("discount"), "Discount")
+            advance = amount_value(request.form.get("advance"), "Advance")
+            sale_date = validate_iso_date(request.form.get("sale_date") or bill["sale_date"], "Invoice date")
+            payment_mode = validate_payment_mode(request.form.get("payment_mode", "Cash"))
+            notes = request.form.get("notes", "").strip()[:500]
+            if any(r <= 0 for _, _, r in rows):
+                raise ValueError("Selling rate must be greater than ₹0.")
+            subtotal = round(sum(q * r for _, q, r in rows), 2)
+            if discount > subtotal:
+                raise ValueError("Discount cannot be greater than the bill subtotal.")
+            total = round(max(0, subtotal - discount), 2)
+            if advance > total:
+                raise ValueError("Advance received cannot be greater than the final bill total.")
+            invoice_no = bill["invoice_no"]
+
+            with db_conn() as conn:
+                old_items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
+                # 1. Reverse original stock impact
+                for old in old_items:
+                    part = conn.execute("SELECT * FROM parts WHERE id=?", (old["part_id"],)).fetchone()
+                    if not part:
+                        raise ValueError("A part from the original invoice no longer exists.")
+                    before = float(part["qty"])
+                    restored = round(before + float(old["qty"]), 3)
+                    conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (restored, now_text(), old["part_id"]))
+                    record_stock_movement(
+                        conn, old["part_id"], "SALE_REVERSAL", invoice_no,
+                        float(old["qty"]), before, restored,
+                        f"Reversed for edit of {invoice_no}", sale_date,
+                    )
+
+                # 2. Validate and apply new stock impact
+                conn.execute("DELETE FROM sale_items WHERE sale_id=?", (sale_id,))
+                for part_id, qty, rate in rows:
+                    part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
+                    if not part:
+                        raise ValueError("A selected part no longer exists. Refresh and try again.")
+                    before = float(part["qty"])
+                    if qty > before:
+                        raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
+                    after = round(before - qty, 3)
+                    amount = round(qty * rate, 2)
+                    conn.execute(
+                        "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
+                        (sale_id, part_id, part["part_no"], part["name"], qty, rate, amount),
+                    )
+                    conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (after, now_text(), part_id))
+                    record_stock_movement(conn, part_id, "SALE", invoice_no, -qty, before, after, f"Updated sales invoice {invoice_no}", sale_date)
+
+                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn)
+                old_snapshot = {
+                    "customer_name": bill["customer_name"],
+                    "customer_phone": bill["customer_phone"],
+                    "customer_address": bill["customer_address"],
+                    "sale_date": bill["sale_date"],
+                    "payment_mode": bill["payment_mode"],
+                    "discount": float(bill["discount"]),
+                    "advance": float(bill["advance"]),
+                    "notes": bill["notes"],
+                    "items": [{"name": it["part_name_snapshot"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in old_items],
+                    "total": float(bill["total"]),
+                }
+                conn.execute(
+                    "UPDATE sales SET sale_date=?,customer_id=?,customer_name=?,customer_phone=?,customer_address=?,subtotal=?,discount=?,advance=?,total=?,payment_mode=?,notes=?,updated_at=? WHERE id=?",
+                    (sale_date, customer_id, customer_name, customer_phone, customer_address, subtotal, discount, advance, total, payment_mode, notes, now_text(), sale_id),
+                )
+                updated_bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
+                updated_items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
+                new_snapshot = {
+                    "customer_name": customer_name,
+                    "customer_phone": customer_phone,
+                    "customer_address": customer_address,
+                    "sale_date": sale_date,
+                    "payment_mode": payment_mode,
+                    "discount": discount,
+                    "advance": advance,
+                    "notes": notes,
+                    "items": [{"name": it["part_name_snapshot"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in updated_items],
+                    "total": total,
+                }
+                prev_rev = get_revision_count(conn, "sales", sale_id)
+                rev_no = record_revision(conn, "sales", sale_id, invoice_no, old_snapshot, new_snapshot, float(bill["total"]), total)
+
+            ensure_invoice_pdf("sales", updated_bill, updated_items, revision_count=rev_no)
+            if rev_no > prev_rev:
+                flash("Invoice updated successfully. PDF regenerated successfully.", "success")
+            else:
+                flash("No changes detected. Invoice remains unchanged.", "info")
+            return redirect(url_for("sales_invoice", sale_id=sale_id))
+        except (ValueError, sqlite3.Error) as exc:
+            flash(f"Changes could not be saved. No stock changes were applied. {exc}", "error")
+    return render_template("sale_form.html", parts=parts, bill=bill, bill_items=bill_items, qty_by_part=qty_by_part, revisions=revisions)
+
+
+@app.get("/sales/<int:sale_id>/invoice")
+def sales_invoice(sale_id: int):
+    with db_conn() as conn:
+        bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
+        if not bill:
+            abort(404)
+        items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
+        revisions = get_revisions(conn, "sales", sale_id)
+        rev_count = get_revision_count(conn, "sales", sale_id)
+        wa_ctx = get_invoice_whatsapp_context(conn, "sales", bill)
+    return render_template("invoice.html", bill=bill, items=items, kind="sales", revisions=revisions, rev_count=rev_count, **wa_ctx)
+
+
+@app.get("/sales/<int:sale_id>/pdf")
+def sales_pdf(sale_id: int):
+    with db_conn() as conn:
+        bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
+        if not bill:
+            abort(404)
+        items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
+        rev_count = get_revision_count(conn, "sales", sale_id)
+    pdf_path = ensure_invoice_pdf("sales", bill, items, revision_count=rev_count)
+    return send_file(pdf_path, as_attachment=True, download_name=invoice_pdf_filename(bill["invoice_no"], rev_count), mimetype="application/pdf")
+
+
+@app.get("/services")
+def services_list():
+    with db_conn() as conn:
+        rows = conn.execute("SELECT * FROM services ORDER BY service_date DESC,id DESC LIMIT 100").fetchall()
+    return render_template("services.html", services=rows)
+
+
+@app.route("/services/new", methods=["GET", "POST"])
+def service_new():
+    with db_conn() as conn:
+        parts = conn.execute("SELECT * FROM parts WHERE qty>0 ORDER BY name").fetchall()
+    if request.method == "POST":
+        try:
+            part_rows = parse_part_rows(request.form, prefix="part_") if request.form.getlist("part_part_id") and any(request.form.getlist("part_part_id")) else []
+            labour_names = request.form.getlist("labour_name")
+            labour_amounts = request.form.getlist("labour_amount")
+            labour_rows: list[tuple[str, float]] = []
+            for name, amount in zip(labour_names, labour_amounts):
+                if name.strip():
+                    clean_service_name = validate_label(name, "Service name", required=True, max_length=80)
+                    value = amount_value(amount, "Service charge")
+                    labour_rows.append((clean_service_name, value))
+            if not part_rows and not labour_rows:
+                raise ValueError("Add at least one spare part or service charge.")
+            customer_name = validate_person_name(request.form.get("customer_name", ""), "Customer name", required=True)
+            customer_phone = validate_mobile(request.form.get("customer_phone", ""), "Customer mobile")
+            customer_address = request.form.get("customer_address", "").strip()[:300]
+            vehicle_no = validate_vehicle_number(request.form.get("vehicle_no", ""), required=True)
+            vehicle_model = validate_label(request.form.get("vehicle_model", ""), "Vehicle model", required=True, max_length=60)
+            last_km = validate_kilometres(request.form.get("last_km", ""))
+            discount = amount_value(request.form.get("discount"), "Discount")
+            advance = amount_value(request.form.get("advance"), "Advance")
+            service_date = validate_iso_date(request.form.get("service_date", ""), "Service date", default_today=True)
+            payment_mode = validate_payment_mode(request.form.get("payment_mode", "Cash"))
+            parts_cost = round(sum(q * r for _, q, r in part_rows), 2)
+            service_cost = round(sum(amount for _, amount in labour_rows), 2)
+            gross = round(parts_cost + service_cost, 2)
+            if discount > gross:
+                raise ValueError("Discount cannot be greater than the service bill amount.")
+            total = round(max(0, gross - discount), 2)
+            if advance > total:
+                raise ValueError("Advance received cannot be greater than the final bill total.")
+            invoice_no = next_number("INV", "services", "invoice_no")
+            job_card_no = next_number("JOB", "services", "job_card_no")
+            whatsapp_consent = request.form.get("whatsapp_consent") == "1"
+            with db_conn() as conn:
+                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
+                cur = conn.execute(
+                    "INSERT INTO services(invoice_no,job_card_no,service_date,customer_id,customer_name,customer_phone,vehicle_no,vehicle_model,last_km,parts_cost,service_cost,discount,advance,total,payment_mode,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (invoice_no, job_card_no, service_date, customer_id, customer_name, customer_phone,
+                     vehicle_no, vehicle_model, last_km, parts_cost, service_cost, discount, advance, total,
+                     payment_mode, request.form.get("notes", "").strip()[:500], now_text()),
+                )
+                service_id = int(cur.lastrowid)
+                for part_id, qty, rate in part_rows:
+                    part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
+                    if not part:
+                        raise ValueError("A selected part no longer exists. Refresh and try again.")
+                    before = float(part["qty"])
+                    if qty > before:
+                        raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
+                    after = round(before - qty, 3)
+                    amount = round(qty * rate, 2)
+                    conn.execute(
+                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
+                        (service_id, "part", part_id, part["name"], qty, rate, amount),
+                    )
+                    conn.execute("UPDATE parts SET qty=?,updated_at=? WHERE id=?", (after, now_text(), part_id))
+                    record_stock_movement(conn, part_id, "SERVICE", invoice_no, -qty, before, after, "Used in vehicle service", service_date)
+                for name, amount in labour_rows:
+                    conn.execute(
+                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
+                        (service_id, "labour", None, name, 1, amount, amount),
+                    )
+                bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+                items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
+            ensure_invoice_pdf("service", bill, items, revision_count=0)
+            flash(f"Service invoice {invoice_no} created. Used parts have been deducted from stock.", "success")
+            if get_setting("whatsapp_auto_send", "0") == "1" and whatsapp_consent and customer_phone:
+                wa_res = attempt_whatsapp_delivery(
+                    "service", service_id,
+                    include_balance_due=get_setting("whatsapp_include_balance_default", "0") == "1",
+                    use_template=bool(get_setting("whatsapp_template_name", "").strip()),
+                )
+                if wa_res.get("ok"):
+                    flash("WhatsApp PDF invoice sent via Business Cloud API.", "success")
+                elif wa_res.get("status") == "Not configured":
+                    flash("WhatsApp auto-send is enabled, but API credentials are not configured yet.", "info")
+                else:
+                    flash(f"Invoice saved, but WhatsApp PDF delivery failed: {wa_res.get('error')}", "error")
+            return redirect(url_for("service_invoice", service_id=service_id))
+        except (ValueError, sqlite3.Error) as exc:
+            flash(str(exc), "error")
+    return render_template("service_form.html", parts=parts, bill=None, part_items=[], labour_items=[], customer_address="", revisions=[])
+
+
+@app.route("/services/<int:service_id>/edit", methods=["GET", "POST"])
+def service_edit(service_id: int):
+    with db_conn() as conn:
+        bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+        if not bill:
+            abort(404)
+        all_items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
+        part_items = [it for it in all_items if it["item_type"] == "part"]
+        labour_items = [it for it in all_items if it["item_type"] == "labour"]
+        existing_ids = {int(it["part_id"]) for it in part_items if it["part_id"] is not None}
+        all_parts = conn.execute("SELECT * FROM parts ORDER BY name").fetchall()
+        parts = [p for p in all_parts if float(p["qty"]) > 0 or int(p["id"]) in existing_ids]
+        customer_address = ""
+        if bill["customer_id"]:
+            cust = conn.execute("SELECT address FROM customers WHERE id=?", (bill["customer_id"],)).fetchone()
+            if cust:
+                customer_address = cust["address"] or ""
+        revisions = get_revisions(conn, "service", service_id)
+
+    qty_by_part: dict[int, float] = {}
+    for it in part_items:
+        if it["part_id"] is not None:
+            pid = int(it["part_id"])
+            qty_by_part[pid] = qty_by_part.get(pid, 0.0) + float(it["qty"])
+
+    if request.method == "POST":
+        try:
+            part_rows = parse_part_rows(request.form, prefix="part_") if request.form.getlist("part_part_id") and any(request.form.getlist("part_part_id")) else []
+            labour_names = request.form.getlist("labour_name")
+            labour_amounts = request.form.getlist("labour_amount")
+            labour_rows: list[tuple[str, float]] = []
+            for name, amount in zip(labour_names, labour_amounts):
+                if name.strip():
+                    clean_service_name = validate_label(name, "Service name", required=True, max_length=80)
+                    value = amount_value(amount, "Service charge")
+                    labour_rows.append((clean_service_name, value))
+            if not part_rows and not labour_rows:
+                raise ValueError("Add at least one spare part or service charge.")
+            customer_name = validate_person_name(request.form.get("customer_name", ""), "Customer name", required=True)
+            customer_phone = validate_mobile(request.form.get("customer_phone", ""), "Customer mobile")
+            customer_address_new = request.form.get("customer_address", "").strip()[:300]
+            vehicle_no = validate_vehicle_number(request.form.get("vehicle_no", ""), required=True)
+            vehicle_model = validate_label(request.form.get("vehicle_model", ""), "Vehicle model", required=True, max_length=60)
+            last_km = validate_kilometres(request.form.get("last_km", ""))
+            discount = amount_value(request.form.get("discount"), "Discount")
+            advance = amount_value(request.form.get("advance"), "Advance")
+            service_date = validate_iso_date(request.form.get("service_date") or bill["service_date"], "Service date")
+            payment_mode = validate_payment_mode(request.form.get("payment_mode", "Cash"))
+            notes = request.form.get("notes", "").strip()[:500]
+
+            parts_cost = round(sum(q * r for _, q, r in part_rows), 2)
+            service_cost = round(sum(amount for _, amount in labour_rows), 2)
+            gross = round(parts_cost + service_cost, 2)
+            if discount > gross:
+                raise ValueError("Discount cannot be greater than the service bill amount.")
+            total = round(max(0, gross - discount), 2)
+            if advance > total:
+                raise ValueError("Advance received cannot be greater than the final bill total.")
+            invoice_no = bill["invoice_no"]
+
+            with db_conn() as conn:
+                old_all_items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
+                old_part_items = [it for it in old_all_items if it["item_type"] == "part" and it["part_id"] is not None]
+                old_labour_items = [it for it in old_all_items if it["item_type"] == "labour"]
+
+                # 1. Reverse original spare-parts stock impact
+                for old in old_part_items:
+                    part = conn.execute("SELECT * FROM parts WHERE id=?", (old["part_id"],)).fetchone()
+                    if not part:
+                        raise ValueError("A part from the original service invoice no longer exists.")
+                    before = float(part["qty"])
+                    restored = round(before + float(old["qty"]), 3)
+                    conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (restored, now_text(), old["part_id"]))
+                    record_stock_movement(
+                        conn, old["part_id"], "SERVICE_REVERSAL", invoice_no,
+                        float(old["qty"]), before, restored,
+                        f"Reversed for edit of {invoice_no}", service_date,
+                    )
+
+                # 2. Validate and apply new spare-parts stock impact
+                conn.execute("DELETE FROM service_items WHERE service_id=?", (service_id,))
+                for part_id, qty, rate in part_rows:
+                    part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
+                    if not part:
+                        raise ValueError("A selected part no longer exists. Refresh and try again.")
+                    before = float(part["qty"])
+                    if qty > before:
+                        raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
+                    after = round(before - qty, 3)
+                    amount = round(qty * rate, 2)
+                    conn.execute(
+                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
+                        (service_id, "part", part_id, part["name"], qty, rate, amount),
+                    )
+                    conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (after, now_text(), part_id))
+                    record_stock_movement(conn, part_id, "SERVICE", invoice_no, -qty, before, after, f"Updated service invoice {invoice_no}", service_date)
+
+                for name, amount in labour_rows:
+                    conn.execute(
+                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
+                        (service_id, "labour", None, name, 1, amount, amount),
+                    )
+
+                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address_new, conn)
+                old_snapshot = {
+                    "customer_name": bill["customer_name"],
+                    "customer_phone": bill["customer_phone"],
+                    "service_date": bill["service_date"],
+                    "vehicle_no": bill["vehicle_no"],
+                    "vehicle_model": bill["vehicle_model"],
+                    "last_km": bill["last_km"],
+                    "payment_mode": bill["payment_mode"],
+                    "discount": float(bill["discount"]),
+                    "advance": float(bill["advance"]),
+                    "notes": bill["notes"],
+                    "parts": [{"name": it["item_name"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in old_part_items],
+                    "services": [{"name": it["item_name"], "amount": float(it["amount"])} for it in old_labour_items],
+                    "total": float(bill["total"]),
+                }
+                conn.execute(
+                    "UPDATE services SET service_date=?,customer_id=?,customer_name=?,customer_phone=?,vehicle_no=?,vehicle_model=?,last_km=?,parts_cost=?,service_cost=?,discount=?,advance=?,total=?,payment_mode=?,notes=?,updated_at=? WHERE id=?",
+                    (service_date, customer_id, customer_name, customer_phone, vehicle_no, vehicle_model, last_km,
+                     parts_cost, service_cost, discount, advance, total, payment_mode, notes, now_text(), service_id),
+                )
+                updated_bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+                updated_items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
+                new_part_items = [it for it in updated_items if it["item_type"] == "part"]
+                new_labour_items = [it for it in updated_items if it["item_type"] == "labour"]
+                new_snapshot = {
+                    "customer_name": customer_name,
+                    "customer_phone": customer_phone,
+                    "service_date": service_date,
+                    "vehicle_no": vehicle_no,
+                    "vehicle_model": vehicle_model,
+                    "last_km": last_km,
+                    "payment_mode": payment_mode,
+                    "discount": discount,
+                    "advance": advance,
+                    "notes": notes,
+                    "parts": [{"name": it["item_name"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in new_part_items],
+                    "services": [{"name": it["item_name"], "amount": float(it["amount"])} for it in new_labour_items],
+                    "total": total,
+                }
+                prev_rev = get_revision_count(conn, "service", service_id)
+                rev_no = record_revision(conn, "service", service_id, invoice_no, old_snapshot, new_snapshot, float(bill["total"]), total)
+
+            ensure_invoice_pdf("service", updated_bill, updated_items, revision_count=rev_no)
+            if rev_no > prev_rev:
+                flash("Invoice updated successfully. PDF regenerated successfully.", "success")
+            else:
+                flash("No changes detected. Invoice remains unchanged.", "info")
+            return redirect(url_for("service_invoice", service_id=service_id))
+        except (ValueError, sqlite3.Error) as exc:
+            flash(f"Changes could not be saved. No stock changes were applied. {exc}", "error")
+    return render_template("service_form.html", parts=parts, bill=bill, part_items=part_items, labour_items=labour_items, customer_address=customer_address, qty_by_part=qty_by_part, revisions=revisions)
+
+
+@app.get("/services/<int:service_id>/invoice")
+def service_invoice(service_id: int):
+    with db_conn() as conn:
+        bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+        if not bill:
+            abort(404)
+        items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
+        revisions = get_revisions(conn, "service", service_id)
+        rev_count = get_revision_count(conn, "service", service_id)
+        wa_ctx = get_invoice_whatsapp_context(conn, "service", bill)
+    return render_template("invoice.html", bill=bill, items=items, kind="service", revisions=revisions, rev_count=rev_count, **wa_ctx)
+
+
+@app.get("/services/<int:service_id>/pdf")
+def service_pdf(service_id: int):
+    with db_conn() as conn:
+        bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
+        if not bill:
+            abort(404)
+        items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
+        rev_count = get_revision_count(conn, "service", service_id)
+    pdf_path = ensure_invoice_pdf("service", bill, items, revision_count=rev_count)
+    return send_file(pdf_path, as_attachment=True, download_name=invoice_pdf_filename(bill["invoice_no"], rev_count), mimetype="application/pdf")
+
+
+@app.post("/sales/<int:sale_id>/whatsapp/send")
+def sales_whatsapp_send(sale_id: int):
+    return _handle_whatsapp_send("sales", sale_id)
+
+
+@app.post("/services/<int:service_id>/whatsapp/send")
+def services_whatsapp_send(service_id: int):
+    return _handle_whatsapp_send("service", service_id)
+
+
+def _handle_whatsapp_send(kind: str, bill_id: int):
+    table = "services" if kind == "service" else "sales"
+    redirect_endpoint = "service_invoice" if kind == "service" else "sales_invoice"
+    id_kw = {"service_id": bill_id} if kind == "service" else {"sale_id": bill_id}
+
+    message_text = request.form.get("message_text", "")
+    include_balance_due = request.form.get("include_balance_due") == "1"
+    use_template = request.form.get("use_template") == "1"
+    template_name = request.form.get("template_name", "").strip()
+    consent_checked = request.form.get("whatsapp_consent") == "1"
+
+    with db_conn() as conn:
+        bill = conn.execute(f"SELECT id, customer_id, customer_phone FROM {table} WHERE id=?", (bill_id,)).fetchone()
+        if not bill:
+            abort(404)
+        if consent_checked and bill["customer_id"]:
+            conn.execute("UPDATE customers SET whatsapp_consent=1, updated_at=? WHERE id=?", (now_text(), bill["customer_id"]))
+        has_consent = consent_checked or get_customer_consent(conn, bill["customer_id"])
+
+    if not WhatsAppCloudClient().is_configured():
+        flash("WhatsApp Business Cloud API is not configured. Set the required environment variables or use Manual Share below.", "error")
+        return redirect(url_for(redirect_endpoint, **id_kw))
+    if not has_consent:
+        flash("Please confirm customer consent before sending automated WhatsApp business messages.", "error")
+        return redirect(url_for(redirect_endpoint, **id_kw))
+
+    result = attempt_whatsapp_delivery(
+        kind,
+        bill_id,
+        message_text=message_text,
+        include_balance_due=include_balance_due,
+        use_template=use_template,
+        template_name=template_name,
+    )
+    if result.get("ok"):
+        flash("Invoice PDF sent via WhatsApp Business Cloud API. Waiting for delivery confirmation.", "success")
+    else:
+        flash(f"WhatsApp PDF delivery failed: {result.get('error')}", "error")
+    return redirect(url_for(redirect_endpoint, **id_kw))
+
+
+@app.post("/whatsapp/deliveries/<int:delivery_id>/retry")
+def whatsapp_delivery_retry(delivery_id: int):
+    with db_conn() as conn:
+        delivery = conn.execute("SELECT * FROM whatsapp_deliveries WHERE id=?", (delivery_id,)).fetchone()
+    if not delivery:
+        abort(404)
+    kind = delivery["entity_type"]
+    bill_id = int(delivery["entity_id"])
+    redirect_endpoint = "service_invoice" if kind == "service" else "sales_invoice"
+    id_kw = {"service_id": bill_id} if kind == "service" else {"sale_id": bill_id}
+
+    if not WhatsAppCloudClient().is_configured():
+        flash("WhatsApp Business Cloud API is not configured.", "error")
+        return redirect(url_for(redirect_endpoint, **id_kw))
+
+    result = attempt_whatsapp_delivery(
+        kind,
+        bill_id,
+        message_text=delivery["message_text"],
+        include_balance_due=bool(delivery["include_balance_due"]),
+        use_template=bool(delivery["use_template"]),
+        template_name=delivery["template_name"],
+    )
+    if result.get("ok"):
+        flash("Retry succeeded: invoice PDF sent via WhatsApp Business Cloud API.", "success")
+    else:
+        flash(f"Retry failed: {result.get('error')}", "error")
+    return redirect(url_for(redirect_endpoint, **id_kw))
+
+
+@app.get("/webhooks/whatsapp")
+def whatsapp_webhook_verify():
+    mode = request.args.get("hub.mode", "")
+    token = request.args.get("hub.verify_token", "")
+    challenge = request.args.get("hub.challenge", "")
+    client = WhatsAppCloudClient()
+    if mode == "subscribe" and client.verify_webhook_token(token):
+        return Response(challenge, status=200, mimetype="text/plain")
+    return Response("Forbidden", status=403, mimetype="text/plain")
+
+
+@app.post("/webhooks/whatsapp")
+def whatsapp_webhook_events():
+    client = WhatsAppCloudClient()
+    raw_body = request.get_data()
+    sig = request.headers.get("X-Hub-Signature-256", "")
+    if not client.verify_webhook_signature(raw_body, sig):
+        return jsonify({"error": "Invalid signature"}), 403
+    payload = request.get_json(silent=True) or {}
+    status_map = {
+        "sent": "Accepted by WhatsApp",
+        "delivered": "Delivered",
+        "read": "Read",
+        "failed": "Failed",
+    }
+    status_rank = {
+        "Uploading": 1,
+        "Sending": 2,
+        "Accepted by WhatsApp": 3,
+        "Sent": 3,
+        "Awaiting delivery confirmation": 3,
+        "Delivered": 4,
+        "Read": 5,
+        "Failed": 0,
+    }
+    updated = 0
+    with db_conn() as conn:
+        for entry in payload.get("entry") or []:
+            for change in entry.get("changes") or []:
+                value = change.get("value") or {}
+                for st in value.get("statuses") or []:
+                    msg_id = str(st.get("id") or "").strip()
+                    raw_status = str(st.get("status") or "").strip().lower()
+                    mapped = status_map.get(raw_status)
+                    if not msg_id or not mapped:
+                        continue
+                    existing = conn.execute(
+                        "SELECT id, status FROM whatsapp_deliveries WHERE wa_message_id=?", (msg_id,)
+                    ).fetchone()
+                    if not existing:
+                        continue
+                    # Never downgrade Read -> Delivered -> Sent on out-of-order webhooks
+                    cur_status = existing["status"]
+                    if mapped != "Failed" and status_rank.get(mapped, 0) < status_rank.get(cur_status, 0):
+                        continue
+                    if mapped == "Failed" and cur_status in ("Delivered", "Read"):
+                        continue
+                    err_text = ""
+                    if mapped == "Failed":
+                        errs = st.get("errors") or []
+                        if errs and isinstance(errs[0], dict):
+                            err_text = str(errs[0].get("title") or errs[0].get("message") or "Delivery failed")
+                    cur = conn.execute(
+                        "UPDATE whatsapp_deliveries SET status=?, error_message=CASE WHEN ?='' THEN error_message ELSE ? END, updated_at=? WHERE id=?",
+                        (mapped, err_text, err_text, now_text(), existing["id"]),
+                    )
+                    updated += cur.rowcount
+    return jsonify({"ok": True, "updated": updated}), 200
+
+
+@app.get("/customers")
+def customers_list():
+    q = request.args.get("q", "").strip()
+    with db_conn() as conn:
+        if q:
+            rows = conn.execute("SELECT * FROM customers WHERE name LIKE ? OR phone LIKE ? ORDER BY name", (f"%{q}%", f"%{q}%")).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM customers ORDER BY id DESC LIMIT 200").fetchall()
+    return render_template("customers.html", customers=rows, q=q)
+
+
+@app.get("/customers/<int:customer_id>")
+def customer_detail(customer_id: int):
+    with db_conn() as conn:
+        customer = conn.execute("SELECT * FROM customers WHERE id=?", (customer_id,)).fetchone()
+        sales = conn.execute("SELECT * FROM sales WHERE customer_id=? ORDER BY sale_date DESC,id DESC", (customer_id,)).fetchall()
+        services = conn.execute("SELECT * FROM services WHERE customer_id=? ORDER BY service_date DESC,id DESC", (customer_id,)).fetchall()
+    if not customer:
+        abort(404)
+    return render_template("customer_detail.html", customer=customer, sales=sales, services=services)
+
+
+@app.get("/reports")
+def reports():
+    default_start = date.today().replace(day=1).isoformat()
+    default_end = date.today().isoformat()
+    try:
+        start = validate_iso_date(request.args.get("from", default_start), "From date")
+        end = validate_iso_date(request.args.get("to", default_end), "To date")
+        if start > end:
+            raise ValueError("From date cannot be later than To date.")
+    except ValueError as exc:
+        flash(str(exc), "error")
+        start, end = default_start, default_end
+    with db_conn() as conn:
+        sales_total = conn.execute("SELECT COALESCE(SUM(total),0) FROM sales WHERE sale_date BETWEEN ? AND ?", (start, end)).fetchone()[0]
+        purchase_total = conn.execute("SELECT COALESCE(SUM(subtotal),0) FROM purchases WHERE purchase_date BETWEEN ? AND ?", (start, end)).fetchone()[0]
+        service_total = conn.execute("SELECT COALESCE(SUM(total),0) FROM services WHERE service_date BETWEEN ? AND ?", (start, end)).fetchone()[0]
+        sales_rows = conn.execute("SELECT * FROM sales WHERE sale_date BETWEEN ? AND ? ORDER BY sale_date DESC,id DESC", (start, end)).fetchall()
+        service_rows = conn.execute("SELECT * FROM services WHERE service_date BETWEEN ? AND ? ORDER BY service_date DESC,id DESC", (start, end)).fetchall()
+        purchase_rows = conn.execute("SELECT * FROM purchases WHERE purchase_date BETWEEN ? AND ? ORDER BY purchase_date DESC,id DESC", (start, end)).fetchall()
+        stock_rows = conn.execute("SELECT * FROM parts ORDER BY name").fetchall()
+        stock_summary = conn.execute("SELECT COUNT(*) n, COALESCE(SUM(qty*purchase_price),0) v, COALESCE(SUM(CASE WHEN qty<=min_qty THEN 1 ELSE 0 END),0) low FROM parts").fetchone()
+    return render_template("reports.html", start=start, end=end, sales_total=sales_total,
+                           purchase_total=purchase_total, service_total=service_total,
+                           sales_rows=sales_rows, service_rows=service_rows, purchase_rows=purchase_rows,
+                           stock_rows=stock_rows, stock_summary=stock_summary)
+
+
+@app.get("/stock/movements")
+def stock_movements():
+    q = request.args.get("q", "").strip()
+    with db_conn() as conn:
+        sql = "SELECT m.*,p.part_no,p.name,p.unit FROM stock_movements m JOIN parts p ON p.id=m.part_id"
+        params: list[Any] = []
+        if q:
+            sql += " WHERE p.part_no LIKE ? OR p.name LIKE ? OR m.reference_no LIKE ?"
+            params.extend([f"%{q}%"] * 3)
+        sql += " ORDER BY m.id DESC LIMIT 300"
+        rows = conn.execute(sql, params).fetchall()
+    return render_template("movements.html", movements=rows, q=q)
+
+
+@app.route("/settings", methods=["GET", "POST"])
+def settings():
+    keys = [
+        "shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone",
+        "business_type", "cloud_backup_path",
+        "whatsapp_auto_send", "whatsapp_include_balance_default",
+        "whatsapp_template_name", "whatsapp_template_language",
+    ]
+    wa_config = WhatsAppCloudClient().get_config_status()
+    if request.method == "POST":
+        try:
+            shop_name = validate_label(request.form.get("shop_name", ""), "Business name", required=True, max_length=100)
+            owner_name = validate_person_name(request.form.get("owner_name", ""), "Owner name")
+            primary_phone = validate_mobile(request.form.get("primary_phone", ""), "Additional contact number")
+            raw_shop_phones = request.form.get("shop_phone", "").strip()
+            shop_phones = []
+            if raw_shop_phones:
+                for entry in re.split(r"[,;]", raw_shop_phones):
+                    if entry.strip():
+                        shop_phones.append(validate_mobile(entry, "Shop contact number"))
+            shop_phone = ", ".join(shop_phones)
+            shop_address = request.form.get("shop_address", "").strip()[:300]
+            business_type = validate_label(request.form.get("business_type", ""), "Business type", max_length=60)
+            cloud_backup_path = request.form.get("cloud_backup_path", "").strip()[:500]
+            wa_auto_send = "1" if request.form.get("whatsapp_auto_send") == "1" else "0"
+            wa_include_balance = "1" if request.form.get("whatsapp_include_balance_default") == "1" else "0"
+            wa_template_name = request.form.get("whatsapp_template_name", "").strip()[:120]
+            wa_template_language = request.form.get("whatsapp_template_language", "en").strip()[:20] or "en"
+            values_to_save = {
+                "shop_name": shop_name, "owner_name": owner_name, "shop_address": shop_address,
+                "shop_phone": shop_phone, "primary_phone": primary_phone,
+                "business_type": business_type, "cloud_backup_path": cloud_backup_path,
+                "whatsapp_auto_send": wa_auto_send,
+                "whatsapp_include_balance_default": wa_include_balance,
+                "whatsapp_template_name": wa_template_name,
+                "whatsapp_template_language": wa_template_language,
+            }
+            for key, value in values_to_save.items():
+                set_setting(key, value)
+        except ValueError as exc:
+            flash(str(exc), "error")
+            values = {key: request.form.get(key, "").strip() for key in keys}
+            backup_files = sorted(BACKUP_DIR.glob("garage_backup_*.sqlite3"), key=lambda p: p.stat().st_mtime, reverse=True)
+            return render_template("settings.html", values=values, backup_files=backup_files[:10],
+                                   backup_path=str(BACKUP_DIR), last_backup=get_setting("last_auto_backup_date", "Not yet"),
+                                   last_cloud_status=get_setting("last_cloud_backup_status", "Not attempted"),
+                                   wa_config=wa_config)
+        flash("Shop details saved successfully.", "success")
+        return redirect(url_for("settings"))
+    values = {key: get_setting(key, "") for key in keys}
+    backup_files = sorted(BACKUP_DIR.glob("garage_backup_*.sqlite3"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return render_template("settings.html", values=values, backup_files=backup_files[:10],
+                           backup_path=str(BACKUP_DIR), last_backup=get_setting("last_auto_backup_date", "Not yet"),
+                           last_cloud_status=get_setting("last_cloud_backup_status", "Not attempted"),
+                           wa_config=wa_config)
+
+
+@app.post("/backup/create")
+def backup_create():
+    try:
+        path = make_backup()
+        flash(f"Backup created: {path.name}", "success")
+    except Exception as exc:
+        flash(f"Backup could not be completed: {exc}", "error")
+    return redirect(request.referrer or url_for("settings"))
+
+
+@app.get("/backup/download/<path:filename>")
+def backup_download(filename: str):
+    if "/" in filename or "\\" in filename or ".." in filename or not filename.startswith("garage_backup_") or not filename.endswith(".sqlite3"):
+        abort(404)
+    path = (BACKUP_DIR / filename).resolve()
+    if path.parent != BACKUP_DIR.resolve() or not path.is_file():
+        abort(404)
+    return send_file(path, as_attachment=True, download_name=filename)
+
+
+def validate_and_restore_backup(source_path: Path) -> Path:
+    """
+    Validate a SQLite backup file, create a safety backup of the current DB,
+    and restore atomically using SQLite's online backup API.
+    """
+    if not source_path.is_file() or source_path.stat().st_size < 100:
+        raise ValueError("Selected backup file is empty or invalid.")
+    with source_path.open("rb") as fh:
+        header = fh.read(16)
+    if header != b"SQLite format 3\x00":
+        raise ValueError("Invalid backup file format. Only SQLite database backups are supported.")
+
+    required_tables = {"settings", "parts", "customers", "purchases", "sales", "services", "stock_movements"}
+    src_conn = sqlite3.connect(f"file:{source_path.resolve()}?mode=ro", uri=True)
+    try:
+        integrity = src_conn.execute("PRAGMA integrity_check").fetchone()
+        if not integrity or integrity[0] != "ok":
+            raise ValueError("Backup file failed SQLite integrity check.")
+        existing_tables = {
+            r[0] for r in src_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        missing = required_tables - existing_tables
+        if missing:
+            raise ValueError(f"Backup file is missing required garage tables: {', '.join(sorted(missing))}.")
+    finally:
+        src_conn.close()
+
+    safety_backup = make_backup()
+    src_conn = sqlite3.connect(f"file:{source_path.resolve()}?mode=ro", uri=True)
+    dst_conn = connect()
+    try:
+        src_conn.backup(dst_conn)
+        dst_conn.commit()
+    finally:
+        dst_conn.close()
+        src_conn.close()
+
+    # Ensure schema migrations (e.g. invoice_revisions, whatsapp_deliveries) are applied if restoring a v1 backup.
+    init_db()
+    return safety_backup
+
+
+@app.post("/backup/restore")
+def backup_restore():
+    import tempfile as _tempfile
+    backup_filename = request.form.get("backup_filename", "").strip()
+    uploaded = request.files.get("backup_file")
+    tmp_path: Path | None = None
+    try:
+        if backup_filename:
+            if "/" in backup_filename or "\\" in backup_filename or ".." in backup_filename or not backup_filename.startswith("garage_backup_") or not backup_filename.endswith(".sqlite3"):
+                raise ValueError("Invalid backup filename.")
+            source = (BACKUP_DIR / backup_filename).resolve()
+            if source.parent != BACKUP_DIR.resolve() or not source.is_file():
+                raise ValueError("Selected backup snapshot was not found.")
+            safety = validate_and_restore_backup(source)
+            flash(f"Database restored from {backup_filename}. Safety backup created: {safety.name}", "success")
+        elif uploaded and uploaded.filename:
+            ext = Path(uploaded.filename).suffix.lower()
+            if ext not in {".sqlite3", ".db", ".sqlite"}:
+                raise ValueError("Upload a valid .sqlite3 or .db backup file.")
+            fd, raw_tmp = _tempfile.mkstemp(suffix=ext)
+            os.close(fd)
+            tmp_path = Path(raw_tmp)
+            uploaded.save(tmp_path)
+            safety = validate_and_restore_backup(tmp_path)
+            flash(f"Database restored from uploaded file. Safety backup created: {safety.name}", "success")
+        else:
+            raise ValueError("Choose a backup snapshot or upload a backup file to restore.")
+    except (ValueError, sqlite3.Error, OSError) as exc:
+        flash(f"Restore failed. Current database was not changed. {exc}", "error")
+    finally:
+        if tmp_path and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+    return redirect(url_for("settings"))
+
+
+@app.get("/export/stock.csv")
+def export_stock():
+    with db_conn() as conn:
+        rows = conn.execute("SELECT part_no,name,brand,category,unit,qty,min_qty,purchase_price,sale_price FROM parts ORDER BY name").fetchall()
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Part Number", "Part Name", "Brand", "Category", "Unit", "Stock", "Minimum Stock", "Purchase Price", "Selling Price"])
+    for row in rows:
+        writer.writerow([csv_safe(v) for v in row])
+    return Response("\ufeff" + output.getvalue(), mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": "attachment; filename=swarnagowri_stock.csv"})
+
+
+@app.get("/export/reports.csv")
+def export_reports():
+    default_start = date.today().replace(day=1).isoformat()
+    default_end = date.today().isoformat()
+    try:
+        start = validate_iso_date(request.args.get("from", default_start), "From date")
+        end = validate_iso_date(request.args.get("to", default_end), "To date")
+        if start > end:
+            start, end = default_start, default_end
+    except ValueError:
+        start, end = default_start, default_end
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Type", "Date", "Reference", "Customer/Supplier", "Vehicle", "Amount"])
+    with db_conn() as conn:
+        for row in conn.execute("SELECT sale_date,invoice_no,customer_name,total FROM sales WHERE sale_date BETWEEN ? AND ? ORDER BY sale_date", (start, end)):
+            writer.writerow([csv_safe(v) for v in ["Sales", row[0], row[1], row[2], "", row[3]]])
+        for row in conn.execute("SELECT service_date,invoice_no,customer_name,vehicle_no,total FROM services WHERE service_date BETWEEN ? AND ? ORDER BY service_date", (start, end)):
+            writer.writerow([csv_safe(v) for v in ["Service", row[0], row[1], row[2], row[3], row[4]]])
+        for row in conn.execute("SELECT purchase_date,purchase_no,supplier_name,subtotal FROM purchases WHERE purchase_date BETWEEN ? AND ? ORDER BY purchase_date", (start, end)):
+            writer.writerow([csv_safe(v) for v in ["Purchase", row[0], row[1], row[2], "", row[3]]])
+    return Response("\ufeff" + output.getvalue(), mimetype="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f"attachment; filename=swarnagowri_reports_{start}_to_{end}.csv"})
+
+
+@app.route("/setup", methods=["GET", "POST"])
+def setup_wizard():
+    if get_setting("setup_completed", "0") == "1" and not session.get("setup_recovery_preview"):
+        return redirect(url_for("dashboard"))
+
+    if request.method == "POST":
+        try:
+            pin = request.form.get("owner_pin", "").strip()
+            pin_confirm = request.form.get("owner_pin_confirm", "").strip()
+            if pin != pin_confirm:
+                raise ValueError("Owner PIN and confirmation PIN do not match.")
+            pin_hash = hash_pin(pin)
+            recovery_plain, recovery_hash = generate_recovery_code()
+
+            shop_name = validate_label(request.form.get("shop_name", ""), "Business name", required=True, max_length=100)
+            owner_name = validate_person_name(request.form.get("owner_name", ""), "Owner name", required=True)
+            primary_phone = validate_mobile(request.form.get("primary_phone", ""), "Primary contact number")
+            raw_shop_phones = request.form.get("shop_phone", "").strip()
+            shop_phones = []
+            if raw_shop_phones:
+                for entry in re.split(r"[,;]", raw_shop_phones):
+                    if entry.strip():
+                        shop_phones.append(validate_mobile(entry, "Shop contact number"))
+            shop_phone = ", ".join(shop_phones)
+            shop_address = request.form.get("shop_address", "").strip()[:300]
+            business_type = validate_label(request.form.get("business_type", ""), "Business type", max_length=60)
+            invoice_footer = request.form.get("invoice_footer_note", "").strip()[:200] or "Computer-generated invoice · Keep this bill for your records"
+
+            wa_token = request.form.get("whatsapp_access_token", "").strip()
+            wa_phone_id = request.form.get("whatsapp_phone_number_id", "").strip()
+            if wa_token and wa_phone_id:
+                set_secret("WHATSAPP_ACCESS_TOKEN", wa_token)
+                set_secret("WHATSAPP_PHONE_NUMBER_ID", wa_phone_id)
+
+            for k, v in {
+                "shop_name": shop_name,
+                "owner_name": owner_name,
+                "shop_address": shop_address,
+                "shop_phone": shop_phone,
+                "primary_phone": primary_phone,
+                "business_type": business_type,
+                "invoice_footer_note": invoice_footer,
+                "owner_pin_hash": pin_hash,
+                "owner_recovery_hash": recovery_hash,
+                "setup_completed": "1",
+            }.items():
+                set_setting(k, v)
+
+            session["owner_unlocked"] = True
+            session["setup_recovery_preview"] = recovery_plain
+            return render_template("setup_complete.html", recovery_code=recovery_plain, shop_name=shop_name)
+        except (ValueError, RuntimeError) as exc:
+            flash(str(exc), "error")
+
+    keys = ["shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone", "business_type", "invoice_footer_note"]
+    values = {k: get_setting(k, "") for k in keys}
+    return render_template("setup.html", values=values, keyring=get_keyring_status())
+
+
+@app.route("/owner/unlock", methods=["GET", "POST"])
+def owner_unlock():
+    next_url = request.args.get("next") or request.form.get("next") or url_for("settings")
+    if not next_url.startswith("/") or next_url.startswith("//"):
+        next_url = url_for("settings")
+    if request.method == "POST":
+        pin = request.form.get("owner_pin", "").strip()
+        if verify_pin(pin, get_setting("owner_pin_hash", "")):
+            session["owner_unlocked"] = True
+            flash("Owner settings unlocked.", "success")
+            return redirect(next_url)
+        flash("Incorrect Owner PIN. Please try again.", "error")
+    return render_template("owner_unlock.html", next_url=next_url)
+
+
+@app.post("/owner/lock")
+def owner_lock():
+    session.pop("owner_unlocked", None)
+    flash("Owner settings locked.", "info")
+    return redirect(url_for("dashboard"))
+
+
+@app.route("/owner/recover", methods=["GET", "POST"])
+def owner_recover():
+    if request.method == "POST":
+        code = request.form.get("recovery_code", "").strip()
+        new_pin = request.form.get("new_pin", "").strip()
+        confirm_pin = request.form.get("confirm_pin", "").strip()
+        if not verify_recovery_code(code, get_setting("owner_recovery_hash", "")):
+            flash("Invalid offline recovery code.", "error")
+        elif new_pin != confirm_pin:
+            flash("New PIN and confirmation do not match.", "error")
+        else:
+            try:
+                new_hash = hash_pin(new_pin)
+                new_plain, new_rec_hash = generate_recovery_code()
+                set_setting("owner_pin_hash", new_hash)
+                set_setting("owner_recovery_hash", new_rec_hash)
+                session["owner_unlocked"] = True
+                flash(f"Owner PIN reset successfully. New offline recovery code: {new_plain} (save this safely).", "success")
+                return redirect(url_for("settings"))
+            except ValueError as exc:
+                flash(str(exc), "error")
+    return render_template("owner_recover.html")
+
+
+@app.route("/settings/whatsapp", methods=["GET", "POST"])
+def whatsapp_automation_settings():
+    if request.method == "POST":
+        action = request.form.get("action", "save_all")
+        try:
+            if action == "remove_credentials":
+                clear_all_whatsapp_secrets()
+                flash("WhatsApp API credentials removed from Windows Credential Manager.", "success")
+                return redirect(url_for("whatsapp_automation_settings"))
+
+            # Update credentials only if provided (never overwrite existing secret with blank unless cleared)
+            token = request.form.get("whatsapp_access_token", "").strip()
+            phone_id = request.form.get("whatsapp_phone_number_id", "").strip()
+            waba_id = request.form.get("whatsapp_business_account_id", "").strip()
+            api_ver = request.form.get("whatsapp_api_version", "").strip() or "v21.0"
+            verify_tok = request.form.get("whatsapp_webhook_verify_token", "").strip()
+            app_sec = request.form.get("whatsapp_app_secret", "").strip()
+
+            if token:
+                set_secret("WHATSAPP_ACCESS_TOKEN", token)
+            if phone_id:
+                set_secret("WHATSAPP_PHONE_NUMBER_ID", phone_id)
+            if waba_id:
+                set_secret("WHATSAPP_BUSINESS_ACCOUNT_ID", waba_id)
+            set_secret("WHATSAPP_API_VERSION", api_ver)
+            if verify_tok:
+                set_secret("WHATSAPP_WEBHOOK_VERIFY_TOKEN", verify_tok)
+            if app_sec:
+                set_secret("WHATSAPP_APP_SECRET", app_sec)
+
+            set_setting("whatsapp_auto_send", "1" if request.form.get("whatsapp_auto_send") == "1" else "0")
+            set_setting("whatsapp_include_balance_default", "1" if request.form.get("whatsapp_include_balance_default") == "1" else "0")
+            set_setting("whatsapp_consent_default", "1" if request.form.get("whatsapp_consent_default") == "1" else "0")
+            set_setting("whatsapp_template_name", request.form.get("whatsapp_template_name", "").strip()[:120])
+            set_setting("whatsapp_template_language", request.form.get("whatsapp_template_language", "en").strip()[:20] or "en")
+            set_setting("whatsapp_webhook_receiver_url", request.form.get("whatsapp_webhook_receiver_url", "").strip()[:300])
+            sync_tok = request.form.get("whatsapp_webhook_sync_token", "").strip()
+            if sync_tok:
+                set_setting("whatsapp_webhook_sync_token", sync_tok[:200])
+
+            flash("WhatsApp Automation settings saved securely.", "success")
+            return redirect(url_for("whatsapp_automation_settings"))
+        except (ValueError, RuntimeError) as exc:
+            flash(str(exc), "error")
+
+    wa_config = WhatsAppCloudClient().get_config_status()
+    non_secret = {
+        "whatsapp_phone_number_id": get_secret("WHATSAPP_PHONE_NUMBER_ID"),
+        "whatsapp_business_account_id": get_secret("WHATSAPP_BUSINESS_ACCOUNT_ID"),
+        "whatsapp_api_version": get_secret("WHATSAPP_API_VERSION", "v21.0"),
+        "whatsapp_auto_send": get_setting("whatsapp_auto_send", "0"),
+        "whatsapp_include_balance_default": get_setting("whatsapp_include_balance_default", "0"),
+        "whatsapp_consent_default": get_setting("whatsapp_consent_default", "0"),
+        "whatsapp_template_name": get_setting("whatsapp_template_name", ""),
+        "whatsapp_template_language": get_setting("whatsapp_template_language", "en"),
+        "whatsapp_webhook_receiver_url": get_setting("whatsapp_webhook_receiver_url", ""),
+        "has_access_token": bool(get_secret("WHATSAPP_ACCESS_TOKEN")),
+        "has_verify_token": bool(get_secret("WHATSAPP_WEBHOOK_VERIFY_TOKEN")),
+        "has_app_secret": bool(get_secret("WHATSAPP_APP_SECRET")),
+        "has_sync_token": bool(get_setting("whatsapp_webhook_sync_token", "")),
+    }
+    with db_conn() as conn:
+        deliveries = conn.execute("SELECT * FROM whatsapp_deliveries ORDER BY id DESC LIMIT 30").fetchall()
+    return render_template("whatsapp_settings.html", wa_config=wa_config, cfg=non_secret, deliveries=deliveries)
+
+
+@app.post("/settings/whatsapp/test")
+def whatsapp_test_connection():
+    res = WhatsAppCloudClient().test_connection()
+    if res.get("ok"):
+        flash(f"API connection verified: {res.get('verified_name') or 'Connected'} ({res.get('display_phone_number') or 'OK'}).", "success")
+    else:
+        flash(f"API connection test failed: {res.get('error')}", "error")
+    return redirect(url_for("whatsapp_automation_settings"))
+
+
+@app.post("/settings/whatsapp/test-pdf")
+def whatsapp_send_test_pdf():
+    test_phone = request.form.get("test_phone", "").strip()
+    consent = request.form.get("test_consent") == "1"
+    if not consent:
+        flash("Confirm test recipient consent before sending a test PDF.", "error")
+        return redirect(url_for("whatsapp_automation_settings"))
+    try:
+        clean_phone = validate_mobile(test_phone, "Test mobile number")
+    except ValueError as exc:
+        flash(str(exc), "error")
+        return redirect(url_for("whatsapp_automation_settings"))
+    client = WhatsAppCloudClient()
+    if not client.is_configured():
+        flash("Save your WhatsApp Access Token and Phone Number ID first.", "error")
+        return redirect(url_for("whatsapp_automation_settings"))
+
+    sample_bill = {
+        "invoice_no": "TEST-PDF-001",
+        "sale_date": date.today().isoformat(),
+        "customer_name": "Test Recipient",
+        "customer_phone": clean_phone,
+        "customer_address": "Local Test",
+        "payment_mode": "Cash",
+        "subtotal": 100.0,
+        "discount": 0.0,
+        "advance": 0.0,
+        "total": 100.0,
+        "notes": "Test PDF delivery from WhatsApp Automation Settings",
+    }
+    sample_items = [{"part_no_snapshot": "TEST", "part_name_snapshot": "Test Item", "qty": 1, "rate": 100.0, "amount": 100.0}]
+    pdf_path = ensure_invoice_pdf("sales", sample_bill, sample_items, revision_count=0)
+    res = client.send_invoice_pdf(
+        to_phone=clean_phone,
+        pdf_path=pdf_path,
+        filename="TEST-PDF-001.pdf",
+        caption=f"Test invoice PDF from {get_setting('shop_name', 'SWARNA GOWRI AUTO WORLD')}",
+        use_template=bool(get_setting("whatsapp_template_name", "").strip()),
+        template_name=get_setting("whatsapp_template_name", ""),
+        language_code=get_setting("whatsapp_template_language", "en"),
+    )
+    if res.get("ok"):
+        flash(f"Test PDF accepted by WhatsApp (Message ID: {res.get('wa_message_id')}).", "success")
+    else:
+        flash(f"Test PDF failed: {res.get('error')}", "error")
+    return redirect(url_for("whatsapp_automation_settings"))
+
+
+@app.post("/api/whatsapp/sync-webhook-statuses")
+def whatsapp_sync_webhook_statuses():
+    """Optional Mode B sync: pull verified delivery/read statuses from owner's webhook receiver."""
+    receiver_url = get_setting("whatsapp_webhook_receiver_url", "").strip().rstrip("/")
+    sync_token = get_setting("whatsapp_webhook_sync_token", "").strip()
+    if not receiver_url:
+        flash("No optional webhook receiver URL configured.", "info")
+        return redirect(request.referrer or url_for("whatsapp_automation_settings"))
+    import requests as _req
+    try:
+        headers = {"Authorization": f"Bearer {sync_token}"} if sync_token else {}
+        resp = _req.get(f"{receiver_url}/statuses", headers=headers, timeout=10)
+        resp.raise_for_status()
+        events = (resp.json() or {}).get("statuses") or []
+    except Exception as exc:
+        flash(f"Could not reach webhook receiver: {exc}", "error")
+        return redirect(request.referrer or url_for("whatsapp_automation_settings"))
+
+    status_map = {"sent": "Accepted by WhatsApp", "delivered": "Delivered", "read": "Read", "failed": "Failed"}
+    status_rank = {"Uploading": 1, "Sending": 2, "Accepted by WhatsApp": 3, "Sent": 3, "Awaiting delivery confirmation": 3, "Delivered": 4, "Read": 5, "Failed": 0}
+    updated = 0
+    with db_conn() as conn:
+        for st in events:
+            msg_id = str(st.get("wa_message_id") or "").strip()
+            mapped = status_map.get(str(st.get("status") or "").lower())
+            if not msg_id or not mapped:
+                continue
+            existing = conn.execute("SELECT id, status FROM whatsapp_deliveries WHERE wa_message_id=?", (msg_id,)).fetchone()
+            if not existing:
+                continue
+            cur_status = existing["status"]
+            if mapped != "Failed" and status_rank.get(mapped, 0) < status_rank.get(cur_status, 0):
+                continue
+            if mapped == "Failed" and cur_status in ("Delivered", "Read"):
+                continue
+            err_msg = str(st.get("error_message") or "")
+            conn.execute(
+                "UPDATE whatsapp_deliveries SET status=?, error_message=CASE WHEN ?='' THEN error_message ELSE ? END, updated_at=? WHERE id=?",
+                (mapped, err_msg, err_msg, now_text(), existing["id"]),
+            )
+            updated += 1
+    flash(f"Synced {updated} delivery status update(s) from webhook receiver.", "success")
+    return redirect(request.referrer or url_for("whatsapp_automation_settings"))
+
+
+@app.errorhandler(404)
+def not_found(_error):
+    return render_template("error.html", code=404, message="The page or record you requested was not found."), 404
+
+
+@app.errorhandler(500)
+def server_error(_error):
+    return render_template("error.html", code=500, message="Something went wrong. Your local database has not been intentionally reset."), 500
+
+
+init_db()
+
+if __name__ == "__main__":
+    print("SWARNA GOWRI AUTO WORLD Garage Management System")
+    print("Open http://127.0.0.1:5000 in your browser. Keep this terminal window open while using the app.")
+    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "5000")), debug=False)

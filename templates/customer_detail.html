@@ -1,0 +1,47 @@
+{% extends 'base.html' %}{% block title %}{{ customer.name }}{% endblock %}{% block breadcrumb %}<a
+    href="{{ url_for('customers_list') }}">Customers</a> › Details{% endblock %}{% block content %}
+<div class="page-heading">
+    <div>
+        <p class="eyebrow">CUSTOMER PROFILE</p>
+        <h1>{{ customer.name }}</h1>
+        <p class="muted">{{ customer.phone or 'No mobile number saved' }} · {{ customer.address or 'No address saved' }}
+        </p>
+    </div><a class="btn btn-outline" href="{{ url_for('customers_list') }}">← All customers</a>
+</div>
+<div class="stats-grid two-stats">
+    <article class="stat-card">
+        <div class="stat-label">Sales invoices</div>
+        <div class="stat-value">{{ sales|length }}</div>
+    </article>
+    <article class="stat-card">
+        <div class="stat-label">Service visits</div>
+        <div class="stat-value">{{ services|length }}</div>
+    </article>
+</div>
+<div class="content-grid two-col">
+    <section class="panel">
+        <div class="panel-heading">
+            <div>
+                <h2>Vehicle service history</h2>
+                <p>Previous workshop visits</p>
+            </div>
+        </div>{% if services %}<div class="simple-list">{% for s in services %}<div class="simple-row"><a class="simple-row-link"
+                href="{{ url_for('service_invoice', service_id=s.id) }}"><span class="list-avatar service">⚙</span><span
+                    class="simple-main"><b>{{ s.vehicle_no or 'Vehicle service' }}</b><small>{{ s.service_date }} · {{
+                        s.invoice_no }} · {{ s.vehicle_model }}</small></span><span class="simple-amount">₹{{
+                    '%.2f'|format(s.total) }}</span></a><a class="table-action" href="{{ url_for('service_edit', service_id=s.id) }}">Edit</a></div>{% endfor %}</div>{% else %}<div class="empty-state compact">
+            <small>No service history recorded.</small></div>{% endif %}
+    </section>
+    <section class="panel">
+        <div class="panel-heading">
+            <div>
+                <h2>Sales history</h2>
+                <p>Previous spare-parts purchases</p>
+            </div>
+        </div>{% if sales %}<div class="simple-list">{% for s in sales %}<div class="simple-row"><a class="simple-row-link"
+                href="{{ url_for('sales_invoice', sale_id=s.id) }}"><span class="list-avatar sale">▤</span><span
+                    class="simple-main"><b>{{ s.invoice_no }}</b><small>{{ s.sale_date }}</small></span><span
+                    class="simple-amount">₹{{ '%.2f'|format(s.total) }}</span></a><a class="table-action" href="{{ url_for('sale_edit', sale_id=s.id) }}">Edit</a></div>{% endfor %}</div>{% else %}<div
+            class="empty-state compact"><small>No sales history recorded.</small></div>{% endif %}
+    </section>
+</div>{% endblock %}

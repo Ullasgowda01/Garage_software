@@ -1,0 +1,23 @@
+{% extends 'base.html' %}
+{% block title %}Recover Owner PIN{% endblock %}
+{% block breadcrumb %}Owner PIN Recovery{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">OFFLINE RECOVERY</p>
+    <h1>Reset Owner PIN</h1>
+    <p class="muted">Enter the offline recovery code shown during first-time setup. No internet or developer server is required.</p>
+  </div>
+</div>
+<form method="post" class="panel form-panel" style="max-width:500px">
+  <div class="form-grid">
+    <label>Offline recovery code<input name="recovery_code" required placeholder="e.g. A1B2-C3D4-E5F6-1122" style="text-transform:uppercase"></label>
+    <label>New Owner PIN (4–8 digits)<input name="new_pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" required></label>
+    <label>Confirm new Owner PIN<input name="confirm_pin" type="password" inputmode="numeric" pattern="[0-9]{4,8}" minlength="4" maxlength="8" required></label>
+  </div>
+  <div class="form-actions">
+    <a class="btn btn-outline" href="{{ url_for('owner_unlock') }}">Back</a>
+    <button type="submit" class="btn btn-primary">Reset Owner PIN</button>
+  </div>
+</form>
+{% endblock %}

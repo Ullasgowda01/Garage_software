@@ -1,0 +1,63 @@
+{% extends 'base.html' %}{% block title %}Shop & Backup Settings{% endblock %}{% block breadcrumb %}Settings{% endblock %}{% block content %}
+<div class="page-heading"><div><p class="eyebrow">BUSINESS CONFIGURATION</p><h1>Shop & backup settings</h1><p class="muted">Manage the shop details printed on invoices, WhatsApp delivery configuration and backups.</p></div></div>
+<form method="post" class="panel form-panel">
+  <h2>Shop details</h2>
+  <div class="form-grid two">
+    <label>Business name<input name="shop_name" value="{{ values.shop_name }}" required maxlength="100" data-label-field></label>
+    <label>Owner / contact person<input name="owner_name" value="{{ values.owner_name }}" maxlength="80" data-person-name></label>
+    <label class="span-2">Shop address<textarea name="shop_address" rows="2" maxlength="300">{{ values.shop_address }}</textarea></label>
+    <label>Shop contact numbers<input name="shop_phone" value="{{ values.shop_phone }}" maxlength="40" pattern="[6-9][0-9]{9}([,;][ ]*[6-9][0-9]{9})*" title="Enter 10-digit mobile numbers separated by commas" placeholder="7676323591, 6363349479"></label>
+    <label>Additional contact number<input name="primary_phone" value="{{ values.primary_phone }}" maxlength="13" pattern="(?:\+91)?[6-9][0-9]{9}" title="Enter a valid 10-digit Indian mobile number, optionally prefixed with +91"></label>
+    <label>Business type<input name="business_type" value="{{ values.business_type }}" maxlength="60" data-label-field></label>
+  </div>
+
+  <div class="divider"></div>
+  <h2>WhatsApp Business Cloud API</h2>
+  <div class="wa-settings-status">
+    <span class="wa-status-pill status-{{ 'accepted-by-whatsapp' if wa_config.configured else 'not-configured' }}">{{ wa_config.status_label }}</span>
+    <a class="btn btn-outline btn-small" href="{{ url_for('whatsapp_automation_settings') }}">Open WhatsApp Automation Settings →</a>
+    <small class="muted">Graph API version: <b>{{ wa_config.api_version }}</b> · Credential backend: <b>{{ wa_config.keyring.backend }}</b></small>
+  </div>
+  <p class="muted small-copy">API tokens and secrets are read strictly from server environment variables and are never stored in the database or exposed to the browser.</p>
+  <div class="wa-env-grid">
+    {% for env in wa_config.env_vars %}
+    <div class="wa-env-item">
+      <code>{{ env.name }}</code>
+      <span class="wa-env-badge {{ 'is-set' if env.is_set else 'is-missing' }}">{{ 'Set' if env.is_set else ('Missing (Required)' if env.required else 'Not set (Optional)') }}</span>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="form-grid two compact-fields">
+    <label class="checkbox-label span-2">
+      <input type="checkbox" name="whatsapp_auto_send" value="1"{% if values.whatsapp_auto_send == '1' %} checked{% endif %}>
+      <span>Automatically send invoice PDF on bill generation (requires API credentials and customer consent)</span>
+    </label>
+    <label class="checkbox-label span-2">
+      <input type="checkbox" name="whatsapp_include_balance_default" value="1"{% if values.whatsapp_include_balance_default == '1' %} checked{% endif %}>
+      <span>Include balance due in WhatsApp message by default</span>
+    </label>
+    <label>Approved message template name (optional)<input name="whatsapp_template_name" value="{{ values.whatsapp_template_name }}" maxlength="120" placeholder="e.g. invoice_pdf_notification"><small class="field-help">Used when sending outside the 24-hour customer service window.</small></label>
+    <label>Template language code<input name="whatsapp_template_language" value="{{ values.whatsapp_template_language or 'en' }}" maxlength="20" placeholder="en"></label>
+  </div>
+
+  <div class="divider"></div>
+  <h2>Backup folder</h2>
+  <p class="muted small-copy">Choose a Google Drive-synced folder to keep a second copy of your records. Daily backups are also kept on this computer.</p>
+  <label>Synced folder path<input name="cloud_backup_path" value="{{ values.cloud_backup_path }}" maxlength="500" placeholder="Your Google Drive backup folder path"><small class="field-help">Leave blank to keep computer backups only.</small></label>
+  <div class="form-actions"><button class="btn btn-primary" type="submit">Save settings</button></div>
+</form>
+
+<div class="panel form-panel backup-panel">
+  <div class="panel-heading"><div><h2>Backup copies</h2><p>Download a copy of your shop records whenever you need one.</p></div><form method="post" action="{{ url_for('backup_create') }}"><button class="btn btn-primary" type="submit">＋ Create backup now</button></form></div>
+  <div class="backup-info-grid"><div><span>Last computer backup</span><b>{{ last_backup }}</b></div><div><span>Online copy</span><b>{{ 'Configured' if values.cloud_backup_path else 'Not configured' }}</b></div></div>
+  <div class="notice-box"><b>Keeping your records safe</b><p>A backup is created automatically once per day while the application is in use. When a synced folder is selected, a copy is placed there for Google Drive or another sync service to upload.</p></div>
+  <h3 class="subsection-title">Recent backup files</h3>{% if backup_files %}<div class="backup-file-list">{% for f in backup_files %}<div><span class="file-icon">▤</span><span><b>{{ f.name }}</b><small>{{ '%.2f'|format(f.stat().st_size / 1024 / 1024) }} MB · {{ f.name.replace('garage_backup_', '').replace('.sqlite3', '') }}</small></span><div class="table-actions"><a class="table-action" href="{{ url_for('backup_download', filename=f.name) }}">Download</a><form method="post" action="{{ url_for('backup_restore') }}" onsubmit="return confirm('Restore {{ f.name }}? A safety backup of your current database will be created first.');"><input type="hidden" name="backup_filename" value="{{ f.name }}"><button type="submit" class="btn btn-outline btn-small">Restore</button></form></div></div>{% endfor %}</div>{% else %}<p class="muted">No backup copies yet.</p>{% endif %}
+  <div class="divider"></div>
+  <h3 class="subsection-title">Restore from backup file</h3>
+  <form method="post" action="{{ url_for('backup_restore') }}" enctype="multipart/form-data" class="restore-upload-form" onsubmit="return confirm('Restore database from this uploaded file? A safety backup of your current database will be created first.');">
+    <input type="file" name="backup_file" accept=".sqlite3,.db,.sqlite" required>
+    <button type="submit" class="btn btn-outline">Upload &amp; Restore</button>
+  </form>
+  <p class="field-help">A safety backup of your live database is automatically created before any restore.</p>
+</div>
+{% endblock %}

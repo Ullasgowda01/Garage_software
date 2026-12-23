@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Setup Complete | {{ shop_name }}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="invoice-page">
+  <main class="setup-shell">
+    <div class="panel form-panel">
+      <p class="eyebrow">SETUP COMPLETE</p>
+      <h1>{{ shop_name }} is ready</h1>
+      <p class="muted">Save your offline Owner PIN recovery code below. Keep it in a safe place at your shop—it works completely offline if you ever forget your PIN.</p>
+      <div class="recovery-code-box">
+        <span>OFFLINE PIN RECOVERY CODE</span>
+        <strong>{{ recovery_code }}</strong>
+      </div>
+      <div class="form-actions">
+        <a href="{{ url_for('dashboard') }}" class="btn btn-primary">Go to Dashboard →</a>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

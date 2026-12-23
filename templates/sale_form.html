@@ -1,0 +1,87 @@
+{% extends 'base.html' %}
+{% block title %}{{ 'Edit Sales Bill ' ~ bill.invoice_no if bill else 'New Sales Bill' }}{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('sales_list') }}">Sales</a> › {{ 'Edit ' ~ bill.invoice_no if bill else 'New Bill' }}{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">SPARE PARTS SALES</p>
+    <h1>{{ 'Edit sales bill ' ~ bill.invoice_no if bill else 'Create sales bill' }}</h1>
+    <p class="muted">{{ 'Update customer details, items or amounts. Stock differences are adjusted atomically.' if bill else 'Choose the items, enter the quantity and save the bill. Stock is deducted automatically.' }}</p>
+  </div>
+  {% if bill %}
+  <a class="btn btn-outline" href="{{ url_for('sales_invoice', sale_id=bill.id) }}">← Back to invoice</a>
+  {% endif %}
+</div>
+{% if not bill %}
+<div class="workshop-photo"><img src="{{ url_for('static', filename='workshop-bay.webp') }}" alt="Motorcycle being serviced inside a professional workshop"><div class="workshop-photo-copy"><span>SWARNA GOWRI AUTO WORLD</span><strong>Every ride deserves<br>the right care.</strong><small>Multi-brand two-wheeler spares & service</small></div></div>
+{% endif %}
+<form method="post" class="stack-form" data-line-form{% if bill %} data-confirm-edit="Save changes to sales invoice {{ bill.invoice_no }}? Stock and totals will be recalculated."{% endif %}>
+  <div class="panel form-panel">
+    <h2>Customer details</h2>
+    <div class="form-grid three">
+      <label>Customer name<input name="customer_name" maxlength="80" minlength="2" data-person-name value="{{ bill.customer_name if bill else '' }}" placeholder="Customer name (optional)" autocomplete="name"></label>
+      <label>Mobile number<input name="customer_phone" type="tel" inputmode="numeric" maxlength="13" pattern="(?:\+91)?[6-9][0-9]{9}" title="Enter a valid 10-digit Indian mobile number, optionally prefixed with +91" value="{{ bill.customer_phone if bill else '' }}" placeholder="10-digit mobile number" autocomplete="tel"></label>
+      <label>Invoice date<input type="date" name="sale_date" value="{{ bill.sale_date if bill else today }}" required></label>
+      <label class="span-2">Address<input name="customer_address" maxlength="300" value="{{ bill.customer_address if bill else '' }}" placeholder="Customer address"></label>
+      <label>Payment mode<select name="payment_mode">{% for mode in ['Cash', 'UPI', 'Card', 'Bank transfer', 'Credit'] %}<option {% if bill and bill.payment_mode == mode %}selected{% endif %}>{{ mode }}</option>{% endfor %}</select></label>
+      {% if not bill %}
+      <label class="checkbox-label span-3"><input type="checkbox" name="whatsapp_consent" value="1"><span>Customer consents to receive WhatsApp invoice messages on this mobile number</span></label>
+      {% endif %}
+    </div>
+  </div>
+  <div class="panel form-panel">
+    <div class="panel-heading">
+      <div><h2>Items sold</h2><p>{{ 'All parts on this bill and parts with available stock are listed.' if bill else 'Only parts with available stock are listed.' }}</p></div>
+      <button class="btn btn-outline btn-small" type="button" data-add-row="sale">＋ Add item</button>
+    </div>
+    <div class="table-wrap">
+      <table class="entry-table">
+        <thead><tr><th style="min-width:240px">Part name</th><th>Available</th><th>Qty</th><th>Rate (₹)</th><th>Amount</th><th></th></tr></thead>
+        <tbody id="sale-rows">
+          {% if bill_items %}
+          {% for item in bill_items %}
+          <tr class="line-row">
+            <td><select name="part_id" class="part-select" required><option value="">Select a part</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" {% if p.id == item.part_id %}selected{% endif %}>{{ p.name }} ({{ p.part_no }})</option>{% endfor %}</select></td>
+            <td class="available-cell">—</td>
+            <td><input name="qty" type="number" min="1" max="999999" step="1" value="{{ item.qty|int }}" required inputmode="numeric" aria-label="Quantity"></td>
+            <td><input name="rate" type="number" min="0.01" max="100000000" step="0.01" value="{{ '%.2f'|format(item.rate) }}" data-edited="1" required inputmode="decimal" aria-label="Selling rate"></td>
+            <td class="line-total">₹{{ '%.2f'|format(item.amount) }}</td>
+            <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
+          </tr>
+          {% endfor %}
+          {% else %}
+          <tr class="line-row">
+            <td><select name="part_id" class="part-select" required><option value="">Select a part</option>{% for p in parts %}<option value="{{ p.id }}" data-stock="{{ p.qty }}" data-rate="{{ p.sale_price }}">{{ p.name }} ({{ p.part_no }})</option>{% endfor %}</select></td>
+            <td class="available-cell">—</td>
+            <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity"></td>
+            <td><input name="rate" type="number" min="0.01" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Selling rate"></td>
+            <td class="line-total">₹0.00</td>
+            <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
+          </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+    <div class="form-grid three compact-fields">
+      <label>Discount (₹)<input name="discount" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(bill.discount) if bill else '0' }}" data-discount></label>
+      <label>Advance received (₹)<input name="advance" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(bill.advance) if bill else '0' }}"></label>
+      <label>Notes<input name="notes" maxlength="500" value="{{ bill.notes if bill else '' }}" placeholder="Optional"></label>
+    </div>
+    <div class="totals-row"><span>Bill total after discount</span><strong id="grand-total">₹0.00</strong></div>
+  </div>
+  <div class="form-actions">
+    <a class="btn btn-outline" href="{{ url_for('sales_invoice', sale_id=bill.id) if bill else url_for('sales_list') }}">Cancel</a>
+    <button class="btn btn-primary" type="submit">{{ 'Save invoice changes' if bill else 'Save bill & deduct stock' }}</button>
+  </div>
+</form>
+<template id="sale-row-template">
+  <tr class="line-row">
+    <td><select name="part_id" class="part-select" required><option value="">Select a part</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}">{{ p.name }} ({{ p.part_no }})</option>{% endfor %}</select></td>
+    <td class="available-cell">—</td>
+    <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity"></td>
+    <td><input name="rate" type="number" min="0.01" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Selling rate"></td>
+    <td class="line-total">₹0.00</td>
+    <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
+  </tr>
+</template>
+{% endblock %}

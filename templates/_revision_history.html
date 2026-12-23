@@ -1,0 +1,121 @@
+<div class="panel">
+  <div class="panel-heading">
+    <div>
+      <h2>INVOICE EDIT HISTORY</h2>
+      <p>{{ 'Purchase: ' if is_purchase else 'Invoice: ' }}{{ doc_no }}</p>
+    </div>
+  </div>
+  {% if revisions %}
+  <div class="revision-list">
+    {% for rev in revisions %}
+    <details class="revision-card"{% if loop.first %} open{% endif %}>
+      <summary class="revision-summary">
+        <div class="revision-summary-left">
+          <span class="revision-badge">REVISION {{ rev.revision_no }}</span>
+          <span class="revision-datetime">Updated on: <b>{{ rev.date_label }}</b>{% if rev.time_label %} · Time: <b>{{ rev.time_label }}</b>{% endif %}</span>
+        </div>
+        <span class="revision-total-pill">{{ rev.previous_total }} → {{ rev.updated_total }}</span>
+      </summary>
+      <div class="revision-body">
+        <p class="revision-section-label">Changes made:</p>
+        {% for ch in rev.changes %}
+        <div class="revision-change-block">
+          <h3 class="revision-field-title">{{ ch.label }}</h3>
+          {% if ch.kind == 'parts' %}
+          <div class="revision-compare-grid">
+            <div class="revision-col prev">
+              <span class="revision-col-label">Previous</span>
+              {% if ch.previous_items is none %}
+              <p class="revision-unavailable">{{ ch.unavailable_message }}</p>
+              {% elif ch.previous_items %}
+              <table class="revision-items-table">
+                <thead><tr><th>Part</th><th class="align-right">Qty</th><th class="align-right">Rate</th></tr></thead>
+                <tbody>
+                  {% for it in ch.previous_items %}
+                  <tr>
+                    <td>{{ it.name }}</td>
+                    <td class="align-right">{{ it.qty|int if it.qty == (it.qty|int) else it.qty }} {{ 'unit' if it.qty == 1 else 'units' }}</td>
+                    <td class="align-right">₹{{ '{:,.2f}'.format(it.rate) }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+              {% else %}
+              <p class="revision-empty">No spare parts</p>
+              {% endif %}
+            </div>
+            <div class="revision-col next">
+              <span class="revision-col-label">Updated</span>
+              {% if ch.updated_items is none %}
+              <p class="revision-unavailable">{{ ch.updated_unavailable_message }}</p>
+              {% elif ch.updated_items %}
+              <table class="revision-items-table">
+                <thead><tr><th>Part</th><th class="align-right">Qty</th><th class="align-right">Rate</th></tr></thead>
+                <tbody>
+                  {% for it in ch.updated_items %}
+                  <tr>
+                    <td>{{ it.name }}</td>
+                    <td class="align-right">{{ it.qty|int if it.qty == (it.qty|int) else it.qty }} {{ 'unit' if it.qty == 1 else 'units' }}</td>
+                    <td class="align-right">₹{{ '{:,.2f}'.format(it.rate) }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+              {% else %}
+              <p class="revision-empty">No spare parts</p>
+              {% endif %}
+            </div>
+          </div>
+          {% elif ch.kind == 'services' %}
+          <div class="revision-compare-grid">
+            <div class="revision-col prev">
+              <span class="revision-col-label">Previous</span>
+              {% if ch.previous_items is none %}
+              <p class="revision-unavailable">{{ ch.unavailable_message }}</p>
+              {% elif ch.previous_items %}
+              <ul class="revision-services-list">
+                {% for it in ch.previous_items %}
+                <li><span>{{ it.name }}</span><b>₹{{ '{:,.2f}'.format(it.amount) }}</b></li>
+                {% endfor %}
+              </ul>
+              {% else %}
+              <p class="revision-empty">No service charges</p>
+              {% endif %}
+            </div>
+            <div class="revision-col next">
+              <span class="revision-col-label">Updated</span>
+              {% if ch.updated_items is none %}
+              <p class="revision-unavailable">{{ ch.updated_unavailable_message }}</p>
+              {% elif ch.updated_items %}
+              <ul class="revision-services-list">
+                {% for it in ch.updated_items %}
+                <li><span>{{ it.name }}</span><b>₹{{ '{:,.2f}'.format(it.amount) }}</b></li>
+                {% endfor %}
+              </ul>
+              {% else %}
+              <p class="revision-empty">No service charges</p>
+              {% endif %}
+            </div>
+          </div>
+          {% else %}
+          <div class="revision-compare-grid">
+            <div class="revision-col prev">
+              <span class="revision-col-label">Previous</span>
+              <p class="revision-scalar-val">{{ ch.previous }}</p>
+            </div>
+            <div class="revision-col next">
+              <span class="revision-col-label">Updated</span>
+              <p class="revision-scalar-val">{{ ch.updated }}</p>
+            </div>
+          </div>
+          {% endif %}
+        </div>
+        {% endfor %}
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted">No edits recorded. This is the original {{ 'purchase entry' if is_purchase else 'invoice' }}.</p>
+  {% endif %}
+</div>

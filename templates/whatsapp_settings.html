@@ -1,0 +1,125 @@
+{% extends 'base.html' %}
+{% block title %}WhatsApp Automation{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('settings') }}">Settings</a> › WhatsApp Automation{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">OWNER-MANAGED MESSAGING</p>
+    <h1>WhatsApp Automation</h1>
+    <p class="muted">Configure your own Meta WhatsApp Business Cloud API credentials. Tokens are stored securely in Windows Credential Manager and never placed in SQLite or backups.</p>
+  </div>
+  <a class="btn btn-outline" href="{{ url_for('settings') }}">← Shop &amp; Backup Settings</a>
+</div>
+
+<div class="panel form-panel">
+  <div class="panel-heading">
+    <div>
+      <h2>Connection &amp; Credential Storage Status</h2>
+      <p>Credential backend: <b>{{ wa_config.keyring.backend }}</b> {% if wa_config.keyring.available %}(Secure){% else %}(Unavailable — {{ wa_config.keyring.error }}){% endif %}</p>
+    </div>
+    <span class="wa-status-pill status-{{ 'accepted-by-whatsapp' if wa_config.configured else 'not-configured' }}">{{ wa_config.status_label }}</span>
+  </div>
+
+  <div class="notice-box" style="margin-bottom:16px">
+    <b>Delivery Status Modes</b>
+    <p><b>Mode A (Local only — default):</b> After uploading and sending a PDF, the app shows <i>Accepted by WhatsApp</i> / <i>Awaiting delivery confirmation</i>. It never fabricates <i>Delivered</i> or <i>Read</i>.<br>
+    <b>Mode B (Optional public webhook receiver):</b> If you deploy the separate owner-controlled HTTPS webhook receiver, genuine Meta <i>Delivered</i> / <i>Read</i> / <i>Failed</i> callbacks can be synced below.</p>
+  </div>
+
+  <form method="post" class="stack-form">
+    <input type="hidden" name="action" value="save_all">
+    <div class="form-grid two">
+      <label class="span-2">
+        WhatsApp Access Token {% if cfg.has_access_token %}<small class="subtle-tag">Saved in Credential Manager</small>{% endif %}
+        <div class="token-input-wrap">
+          <input type="password" name="whatsapp_access_token" id="wa-token-input" autocomplete="off" placeholder="{{ 'Leave blank to keep existing saved token' if cfg.has_access_token else 'Paste Meta WhatsApp Business Access Token' }}">
+          <button type="button" class="btn btn-outline btn-small" id="toggle-token-btn">Show</button>
+        </div>
+      </label>
+      <label>WhatsApp Phone Number ID<input name="whatsapp_phone_number_id" value="{{ cfg.whatsapp_phone_number_id }}" autocomplete="off" placeholder="e.g. 123456789012345"></label>
+      <label>WhatsApp Business Account ID (optional)<input name="whatsapp_business_account_id" value="{{ cfg.whatsapp_business_account_id }}" autocomplete="off" placeholder="e.g. 987654321098765"></label>
+      <label>Graph API Version<input name="whatsapp_api_version" value="{{ cfg.whatsapp_api_version or 'v21.0' }}" placeholder="v21.0"></label>
+      <label>Message Template Name (optional)<input name="whatsapp_template_name" value="{{ cfg.whatsapp_template_name }}" maxlength="120" placeholder="e.g. invoice_pdf_notification"></label>
+      <label>Template Language<input name="whatsapp_template_language" value="{{ cfg.whatsapp_template_language or 'en' }}" maxlength="20" placeholder="en"></label>
+      <label>Optional Webhook Verify Token {% if cfg.has_verify_token %}<small class="subtle-tag">Saved</small>{% endif %}<input type="password" name="whatsapp_webhook_verify_token" autocomplete="off" placeholder="{{ 'Leave blank to keep saved token' if cfg.has_verify_token else 'Optional verify token' }}"></label>
+      <label>Optional Meta App Secret {% if cfg.has_app_secret %}<small class="subtle-tag">Saved</small>{% endif %}<input type="password" name="whatsapp_app_secret" autocomplete="off" placeholder="{{ 'Leave blank to keep saved secret' if cfg.has_app_secret else 'Optional HMAC-SHA256 secret' }}"></label>
+      <label>Optional Mode B Webhook Receiver URL<input name="whatsapp_webhook_receiver_url" value="{{ cfg.whatsapp_webhook_receiver_url }}" maxlength="300" placeholder="https://your-webhook.example.com"></label>
+      <label>Optional Webhook Sync Bearer Token {% if cfg.has_sync_token %}<small class="subtle-tag">Saved</small>{% endif %}<input type="password" name="whatsapp_webhook_sync_token" autocomplete="off" placeholder="{{ 'Leave blank to keep saved token' if cfg.has_sync_token else 'Optional receiver sync token' }}"></label>
+    </div>
+
+    <div class="divider"></div>
+    <h2>Automation &amp; Consent Preferences</h2>
+    <div class="wa-options-row" style="margin-top:8px">
+      <label class="checkbox-label"><input type="checkbox" name="whatsapp_auto_send" value="1"{% if cfg.whatsapp_auto_send == '1' %} checked{% endif %}><span>Automatically send invoice PDF on bill generation</span></label>
+      <label class="checkbox-label"><input type="checkbox" name="whatsapp_include_balance_default" value="1"{% if cfg.whatsapp_include_balance_default == '1' %} checked{% endif %}><span>Include Balance Due in WhatsApp message by default</span></label>
+      <label class="checkbox-label"><input type="checkbox" name="whatsapp_consent_default" value="1"{% if cfg.whatsapp_consent_default == '1' %} checked{% endif %}><span>Require explicit customer consent before sending</span></label>
+    </div>
+
+    <div class="form-actions" style="justify-content:space-between;flex-wrap:wrap">
+      <button type="submit" name="action" value="remove_credentials" class="btn btn-outline" onclick="return confirm('Remove all saved WhatsApp credentials from Windows Credential Manager?');">Remove Credentials</button>
+      <button type="submit" class="btn btn-primary">Save WhatsApp Settings</button>
+    </div>
+  </form>
+</div>
+
+<div class="content-grid two-col" style="margin-top:16px">
+  <section class="panel form-panel">
+    <h2>Test API Connection &amp; Send Test PDF</h2>
+    <p class="muted small-copy">Verify your credentials with Meta and optionally send a sample PDF to a consenting test number.</p>
+    <form method="post" action="{{ url_for('whatsapp_test_connection') }}" style="margin:12px 0">
+      <button type="submit" class="btn btn-outline">Test API Connection</button>
+    </form>
+    <div class="divider"></div>
+    <form method="post" action="{{ url_for('whatsapp_send_test_pdf') }}" class="stack-form">
+      <label>Test mobile number<input name="test_phone" type="tel" required pattern="(?:\+91)?[6-9][0-9]{9}" placeholder="10-digit consenting test number"></label>
+      <label class="checkbox-label"><input type="checkbox" name="test_consent" value="1" required><span>Test recipient has consented to receive this test PDF</span></label>
+      <div class="form-actions"><button type="submit" class="btn btn-whatsapp">Send Test PDF</button></div>
+    </form>
+  </section>
+
+  <section class="panel form-panel">
+    <div class="panel-heading">
+      <div>
+        <h2>Recent WhatsApp Deliveries</h2>
+        <p>Latest 30 invoice delivery attempts</p>
+      </div>
+      {% if cfg.whatsapp_webhook_receiver_url %}
+      <form method="post" action="{{ url_for('whatsapp_sync_webhook_statuses') }}">
+        <button type="submit" class="btn btn-outline btn-small">Sync Webhook Statuses</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if deliveries %}
+    <div class="wa-delivery-list">
+      {% for d in deliveries %}
+      <div class="wa-delivery-row">
+        <div>
+          <span class="wa-status-pill status-{{ d.status|lower|replace(' ', '-') }}">{{ d.status }}</span>
+          <b>{{ d.invoice_no }}</b>
+          <small>{{ d.updated_at }} · {{ d.recipient_phone }}</small>
+          {% if d.error_message %}<small class="wa-error-text">{{ d.error_message }}</small>{% endif %}
+        </div>
+        {% if d.status == 'Failed' and wa_config.configured %}
+        <form method="post" action="{{ url_for('whatsapp_delivery_retry', delivery_id=d.id) }}">
+          <button type="submit" class="btn btn-outline btn-small">Retry</button>
+        </form>
+        {% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="muted">No WhatsApp deliveries recorded yet.</p>
+    {% endif %}
+  </section>
+</div>
+
+<script>
+  document.getElementById("toggle-token-btn")?.addEventListener("click", function () {
+    const inp = document.getElementById("wa-token-input");
+    if (!inp) return;
+    const isPwd = inp.type === "password";
+    inp.type = isPwd ? "text" : "password";
+    this.textContent = isPwd ? "Hide" : "Show";
+  });
+</script>
+{% endblock %}

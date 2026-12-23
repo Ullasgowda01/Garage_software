@@ -1,0 +1,48 @@
+# Virtual environments
+.venv/
+.venv_build/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+
+# Databases & backups (never commit production data)
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sgbackup
+instance/*
+!instance/.gitkeep
+backups/*
+!backups/.gitkeep
+
+# Generated customer invoices, exports & logs
+instance/invoices/
+instance/exports/
+instance/logs/
+logs/
+*.log
+
+# Secrets & environment files
+.env
+.env.*
+*.pem
+*.key
+credentials*.json
+
+# Windows build & release artifacts
+build/
+dist/
+release/
+redist/
+*.egg-info/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db

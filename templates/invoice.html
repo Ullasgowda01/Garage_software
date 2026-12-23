@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ 'Service Invoice' if kind=='service' else 'Sales Invoice' }} {{ bill.invoice_no }}</title>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+
+<body class="invoice-page">
+  <div class="invoice-toolbar no-print">
+    <a class="btn btn-outline" href="{{ url_for('services_list' if kind=='service' else 'sales_list') }}">← Back to bills</a>
+    <div class="invoice-toolbar-actions">
+      <a class="btn btn-outline" href="{{ url_for('service_edit', service_id=bill.id) if kind=='service' else url_for('sale_edit', sale_id=bill.id) }}">✎ Edit Invoice</a>
+      <a class="btn btn-outline" href="{{ url_for('service_pdf', service_id=bill.id) if kind=='service' else url_for('sales_pdf', sale_id=bill.id) }}">⬇ Download PDF{% if rev_count > 0 %} (Rev {{ rev_count }}){% endif %}</a>
+      <button class="btn btn-primary" type="button" onclick="window.print()">⎙ Print Invoice</button>
+      <a class="btn btn-whatsapp" href="#whatsapp-sharing-panel">Share on WhatsApp</a>
+    </div>
+  </div>
+
+  <div class="invoice-feedback no-print">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+    <div class="flash-stack" role="status" aria-live="polite">
+      {% for category, message in messages %}
+      <div class="flash {{ category }}">{{ message }}<button type="button" aria-label="Dismiss" data-dismiss>×</button></div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% endwith %}
+    <div class="flash info" data-whatsapp-notice hidden role="status" aria-live="polite"></div>
+  </div>
+
+  <main class="invoice-sheet">
+    <header class="invoice-header">
+      <div class="invoice-brand">
+        <div class="invoice-logo">SG</div>
+        <div>
+          <h1>{{ shop.shop_name }}</h1>
+          <p>{{ shop.owner_name }}</p>
+          <p>{{ shop.shop_address }}</p>
+          <p>Mob: {{ shop.primary_phone }} · {{ shop.shop_phone }}</p>
+        </div>
+      </div>
+      <div class="invoice-title">
+        <span>{{ 'SERVICE INVOICE' if kind=='service' else 'SALES INVOICE' }}</span>
+        <small>{{ shop.business_type }}</small>
+        {% if rev_count > 0 %}
+        <small class="invoice-rev-tag">Current Version: Rev #{{ rev_count }}</small>
+        {% endif %}
+      </div>
+    </header>
+    <div class="invoice-rule"></div>
+    <section class="invoice-meta">
+      <div class="invoice-customer">
+        <h2>{{ 'Customer & Vehicle Details' if kind=='service' else 'Customer Details' }}</h2>
+        <p><b>Name:</b> {{ bill.customer_name or 'Walk-in customer' }}</p>
+        <p><b>Mobile:</b> {{ bill.customer_phone or '—' }}</p>
+        {% if kind=='service' %}
+        <p><b>Vehicle No:</b> {{ bill.vehicle_no or '—' }}</p>
+        <p><b>Model:</b> {{ bill.vehicle_model or '—' }}</p>
+        <p><b>Last KM Reading:</b> {{ bill.last_km or '—' }}</p>
+        {% else %}
+        <p><b>Address:</b> {{ bill.customer_address or '—' }}</p>
+        {% endif %}
+      </div>
+      <div class="invoice-reference">
+        <p><b>Invoice No:</b> {{ bill.invoice_no }}</p>
+        {% if kind=='service' %}<p><b>Job Card No:</b> {{ bill.job_card_no }}</p>{% endif %}
+        <p><b>Date:</b> {{ bill.service_date if kind=='service' else bill.sale_date }}</p>
+        <p><b>Payment:</b> {{ bill.payment_mode }}</p>
+      </div>
+    </section>
+
+    <h2 class="invoice-section-title">{{ 'Spare Parts' if kind=='service' else 'Items Sold' }}</h2>
+    <table class="invoice-table">
+      <thead>
+        <tr>
+          {% if kind=='sales' %}<th>Part Number</th>{% endif %}
+          <th>Part Name</th>
+          <th>Qty</th>
+          <th>Rate</th>
+          <th>Amount</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in items if kind=='sales' or item.item_type=='part' %}
+        <tr>
+          {% if kind=='sales' %}<td>{{ item.part_no_snapshot }}</td><td>{{ item.part_name_snapshot }}</td>{% else %}<td>{{ item.item_name }}</td>{% endif %}
+          <td>{{ '%.3g'|format(item.qty) }}</td>
+          <td>₹{{ '%.2f'|format(item.rate) }}</td>
+          <td>₹{{ '%.2f'|format(item.amount) }}</td>
+        </tr>
+        {% endfor %}
+        {% if not items %}
+        <tr><td colspan="{{ 4 if kind=='service' else 5 }}" class="muted">No line items</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+
+    {% if kind=='service' %}
+    <h2 class="invoice-section-title">Services</h2>
+    <table class="invoice-table">
+      <thead><tr><th>Service Name</th><th>Amount</th></tr></thead>
+      <tbody>
+        {% for item in items if item.item_type=='labour' %}
+        <tr><td>{{ item.item_name }}</td><td>₹{{ '%.2f'|format(item.amount) }}</td></tr>
+        {% endfor %}
+        {% if not items|selectattr('item_type','equalto','labour')|list %}
+        <tr><td colspan="2">No service charges</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+    {% endif %}
+
+    <section class="invoice-bottom">
+      <div class="invoice-notes">
+        {% if bill.notes %}<b>Notes:</b><p>{{ bill.notes }}</p>{% endif %}
+        <p class="thank-you">Thank you for choosing {{ shop.shop_name }}.</p>
+      </div>
+      <div class="invoice-totals">
+        {% if kind=='service' %}
+        <div><span>Parts Cost</span><b>₹{{ '%.2f'|format(bill.parts_cost) }}</b></div>
+        <div><span>Service Cost</span><b>₹{{ '%.2f'|format(bill.service_cost) }}</b></div>
+        {% else %}
+        <div><span>Subtotal</span><b>₹{{ '%.2f'|format(bill.subtotal) }}</b></div>
+        {% endif %}
+        <div><span>Discount</span><b>₹{{ '%.2f'|format(bill.discount) }}</b></div>
+        <div><span>Advance</span><b>₹{{ '%.2f'|format(bill.advance) }}</b></div>
+        <div class="invoice-grand"><span>{{ 'Estimated Total' if kind=='service' else 'Total Amount' }}</span><b>₹{{ '%.2f'|format(bill.total) }}</b></div>
+        <div class="invoice-due"><span>Balance Due</span><b>₹{{ '%.2f'|format([bill.total-bill.advance,0]|max) }}</b></div>
+      </div>
+    </section>
+
+    <footer class="invoice-footer">
+      <p>Thank you for choosing {{ shop.shop_name }}</p>
+      <small>Computer-generated invoice · {% if rev_count > 0 %}Revision #{{ rev_count }}{% else %}Original{% endif %} · Keep this bill for your records</small>
+    </footer>
+  </main>
+
+  <section class="invoice-revisions no-print" id="whatsapp-sharing-panel">
+    <div class="panel">
+      <div class="panel-heading">
+        <div>
+          <h2>WhatsApp Invoice Sharing</h2>
+          <p>Preview, edit and send {{ bill.invoice_no }}{% if whatsapp.phone_e164 %} to <b>{{ whatsapp.phone_e164 }}</b>{% endif %}. Message edits never alter the PDF invoice.</p>
+        </div>
+        <span class="wa-status-pill status-{{ wa_status|lower|replace(' ', '-') }}">{{ wa_status }}</span>
+      </div>
+
+      {% if not wa_api_configured %}
+      <div class="notice-box wa-setup-notice">
+        <b>WhatsApp Business Cloud API is not configured yet</b>
+        <p>Automatic PDF attachment requires server environment variables (<code>WHATSAPP_ACCESS_TOKEN</code> and <code>WHATSAPP_PHONE_NUMBER_ID</code>). Configure them on the server and verify status in <b>Shop & Backup Settings</b>. Manual sharing below opens WhatsApp with your formatted message — please attach the downloaded PDF before sending.</p>
+      </div>
+      {% endif %}
+
+      <form method="post" action="{{ url_for('services_whatsapp_send', service_id=bill.id) if kind=='service' else url_for('sales_whatsapp_send', sale_id=bill.id) }}" class="wa-form" id="wa-send-form">
+        <div class="wa-options-row">
+          <label class="checkbox-label">
+            <input type="checkbox" name="include_balance_due" value="1" id="wa-include-balance"{% if wa_include_balance_default %} checked{% endif %}>
+            <span>Include balance due in WhatsApp message</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" name="whatsapp_consent" value="1" id="wa-consent"{% if wa_customer_consent %} checked{% endif %}>
+            <span>Customer consented to WhatsApp notifications</span>
+          </label>
+        </div>
+
+        <label class="wa-message-label">
+          Message preview (editable)
+          <textarea name="message_text" id="wa-message-text" rows="12" maxlength="1024">{{ whatsapp.message }}</textarea>
+        </label>
+
+        {% if wa_api_configured %}
+        <div class="wa-template-row">
+          <label class="checkbox-label">
+            <input type="checkbox" name="use_template" value="1" id="wa-use-template"{% if wa_template_name %} checked{% endif %}>
+            <span>Use approved message template (required outside 24-hour customer window)</span>
+          </label>
+          <input type="text" name="template_name" value="{{ wa_template_name }}" placeholder="Approved template name (optional)" maxlength="120" class="wa-template-input">
+        </div>
+        {% endif %}
+
+        <div class="wa-actions-row">
+          <button type="button" class="btn btn-outline btn-small" id="wa-restore-default">Restore Default Message</button>
+          <div class="wa-primary-actions">
+            {% if whatsapp.valid %}
+            <a class="btn btn-outline" id="wa-manual-link" href="{{ whatsapp.url }}" target="_blank" rel="noopener noreferrer" data-wa-manual>Manual Share (attach PDF)</a>
+            {% else %}
+            <button class="btn btn-outline" type="button" data-whatsapp-missing="{{ whatsapp.error }}">Manual Share (attach PDF)</button>
+            {% endif %}
+            <button type="submit" class="btn btn-whatsapp{% if not wa_api_configured or not whatsapp.valid %} is-disabled{% endif %}"{% if not wa_api_configured or not whatsapp.valid %} disabled{% endif %}>Send Invoice PDF on WhatsApp</button>
+          </div>
+        </div>
+        <p class="field-help">Manual sharing opens WhatsApp with the text above only; download and attach the invoice PDF before sending. Automated PDF delivery uses the official WhatsApp Business Cloud API when configured.</p>
+      </form>
+
+      {% if wa_deliveries %}
+      <div class="wa-delivery-log">
+        <h3>Delivery History</h3>
+        <div class="wa-delivery-list">
+          {% for d in wa_deliveries %}
+          <div class="wa-delivery-row">
+            <div>
+              <span class="wa-status-pill status-{{ d.status|lower|replace(' ', '-') }}">{{ d.status }}</span>
+              <b>{{ d.invoice_no }}{% if d.pdf_revision_no > 0 %} (Rev #{{ d.pdf_revision_no }}){% endif %}</b>
+              <small>{{ d.updated_at }} · {{ d.recipient_phone or 'No mobile' }}</small>
+              {% if d.error_message %}<small class="wa-error-text">{{ d.error_message }}</small>{% endif %}
+            </div>
+            {% if d.status == 'Failed' and wa_api_configured %}
+            <form method="post" action="{{ url_for('whatsapp_delivery_retry', delivery_id=d.id) }}">
+              <button type="submit" class="btn btn-outline btn-small">Retry</button>
+            </form>
+            {% endif %}
+          </div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="invoice-revisions no-print">
+    {% set doc_no = bill.invoice_no %}
+    {% set is_purchase = False %}
+    {% include '_revision_history.html' %}
+  </section>
+
+  <script type="application/json" id="wa-defaults">{{ {
+    "wa_digits": whatsapp.wa_digits or "",
+    "without_balance": whatsapp.message_without_balance,
+    "with_balance": whatsapp.message_with_balance
+  }|tojson }}</script>
+  <script>
+    (function () {
+      const defaultsEl = document.getElementById("wa-defaults");
+      const defaults = defaultsEl ? JSON.parse(defaultsEl.textContent) : null;
+      const textarea = document.getElementById("wa-message-text");
+      const balanceCheckbox = document.getElementById("wa-include-balance");
+      const manualLink = document.getElementById("wa-manual-link");
+      const restoreBtn = document.getElementById("wa-restore-default");
+
+      function updateManualHref() {
+        if (!manualLink || !defaults || !defaults.wa_digits || !textarea) return;
+        const clean = textarea.value.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+        manualLink.href = "https://wa.me/" + defaults.wa_digits + "?text=" + encodeURIComponent(clean);
+      }
+
+      if (balanceCheckbox && textarea && defaults) {
+        balanceCheckbox.addEventListener("change", function () {
+          textarea.value = balanceCheckbox.checked ? defaults.with_balance : defaults.without_balance;
+          updateManualHref();
+        });
+      }
+
+      if (restoreBtn && textarea && defaults) {
+        restoreBtn.addEventListener("click", function () {
+          textarea.value = (balanceCheckbox && balanceCheckbox.checked)
+            ? defaults.with_balance
+            : defaults.without_balance;
+          updateManualHref();
+        });
+      }
+
+      if (textarea) {
+        textarea.addEventListener("input", updateManualHref);
+      }
+
+      document.addEventListener("click", function (event) {
+        const dismiss = event.target.closest("[data-dismiss]");
+        if (dismiss) dismiss.closest(".flash")?.remove();
+
+        const manualBtn = event.target.closest("[data-wa-manual]");
+        if (manualBtn) {
+          updateManualHref();
+          const notice = document.querySelector("[data-whatsapp-notice]");
+          if (notice) {
+            notice.className = "flash info";
+            notice.textContent = "WhatsApp opened with your prepared message. Please attach the downloaded invoice PDF before sending.";
+            notice.hidden = false;
+          }
+        }
+
+        const waMissing = event.target.closest("[data-whatsapp-missing]");
+        if (waMissing) {
+          const notice = document.querySelector("[data-whatsapp-notice]");
+          if (notice) {
+            notice.className = "flash error";
+            notice.textContent = waMissing.dataset.whatsappMissing;
+            notice.hidden = false;
+          }
+        }
+      });
+    })();
+  </script>
+</body>
+
+</html>

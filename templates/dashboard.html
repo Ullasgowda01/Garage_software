@@ -1,0 +1,27 @@
+{% extends 'base.html' %}
+{% block title %}Dashboard{% endblock %}{% block breadcrumb %}Dashboard{% endblock %}
+{% block content %}
+<div class="page-heading"><div><p class="eyebrow">WORKSHOP OVERVIEW</p><h1>Dashboard</h1><p class="muted">A quick look at today's business activity.</p></div><div class="heading-actions"><a class="btn btn-primary" href="{{ url_for('sale_new') }}">＋ New Sales Bill</a><a class="btn btn-outline" href="{{ url_for('service_new') }}">＋ New Service Bill</a></div></div>
+<div class="stats-grid">
+  <article class="stat-card"><div class="stat-icon blue">₹</div><div class="stat-label">Today's sales</div><div class="stat-value">₹{{ '%.2f'|format(sales.v + services.v) }}</div><div class="stat-foot">{{ sales.n }} sales · {{ services.n }} service bills</div></article>
+  <article class="stat-card"><div class="stat-icon green">⇧</div><div class="stat-label">Today's purchases</div><div class="stat-value">₹{{ '%.2f'|format(purchases.v) }}</div><div class="stat-foot">{{ purchases.n }} purchase entries</div></article>
+  <article class="stat-card"><div class="stat-icon amber">▣</div><div class="stat-label">Parts in catalogue</div><div class="stat-value">{{ stock.n }}</div><div class="stat-foot">₹{{ '%.2f'|format(stock.v) }} stock at purchase cost</div></article>
+  <article class="stat-card"><div class="stat-icon red">!</div><div class="stat-label">Low-stock items</div><div class="stat-value">{{ low_count }}</div><div class="stat-foot"><a href="{{ url_for('parts_list', low=1) }}">View items needing attention →</a></div></article>
+</div>
+<div class="quick-grid">
+  <a class="quick-card" href="{{ url_for('purchase_new') }}"><span class="quick-icon green">＋</span><span><b>Record a purchase</b><small>Add incoming stock</small></span><span class="quick-arrow">→</span></a>
+  <a class="quick-card" href="{{ url_for('sale_new') }}"><span class="quick-icon blue">▤</span><span><b>Create sales invoice</b><small>Sell spare parts</small></span><span class="quick-arrow">→</span></a>
+  <a class="quick-card" href="{{ url_for('service_new') }}"><span class="quick-icon purple">⚙</span><span><b>Create service bill</b><small>Parts and labour charges</small></span><span class="quick-arrow">→</span></a>
+  <a class="quick-card" href="{{ url_for('parts_list') }}"><span class="quick-icon amber">⌕</span><span><b>Find a spare part</b><small>Search the inventory</small></span><span class="quick-arrow">→</span></a>
+</div>
+<div class="content-grid two-col">
+  <section class="panel"><div class="panel-heading"><div><h2>Low stock alert</h2><p>Items at or below their minimum stock level</p></div><a class="text-link" href="{{ url_for('parts_list', low=1) }}">View all →</a></div>
+    {% if low %}<div class="table-wrap"><table><thead><tr><th>Part</th><th>Part number</th><th>Available</th><th>Minimum</th></tr></thead><tbody>{% for p in low %}<tr><td><b>{{ p.name }}</b><small class="cell-sub">{{ p.brand or p.category or 'Spare part' }}</small></td><td>{{ p.part_no }}</td><td><span class="stock-pill low">{{ '%.3g'|format(p.qty) }} {{ p.unit }}</span></td><td>{{ '%.3g'|format(p.min_qty) }} {{ p.unit }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-state compact"><span>✓</span><b>All stock levels look healthy</b><small>No parts are below their minimum level.</small></div>{% endif %}
+  </section>
+  <section class="panel"><div class="panel-heading"><div><h2>Recent service bills</h2><p>Latest vehicle service invoices</p></div><a class="text-link" href="{{ url_for('services_list') }}">View all →</a></div>
+    {% if recent_services %}<div class="simple-list">{% for r in recent_services %}<a class="simple-row" href="{{ url_for('service_invoice', service_id=r.id) }}"><span class="list-avatar service">⚙</span><span class="simple-main"><b>{{ r.customer_name }}</b><small>{{ r.invoice_no }} · {{ r.vehicle_no or 'No vehicle number' }}</small></span><span class="simple-amount">₹{{ '%.2f'|format(r.total) }}</span></a>{% endfor %}</div>{% else %}<div class="empty-state compact"><span>◷</span><b>No service bills yet</b><small>New service invoices will appear here.</small></div>{% endif %}
+  </section>
+</div>
+<section class="panel"><div class="panel-heading"><div><h2>Recent counter sales</h2><p>Latest spare-parts sales invoices</p></div><a class="text-link" href="{{ url_for('sales_list') }}">View all →</a></div>
+{% if recent_sales %}<div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th class="align-right">Amount</th><th></th></tr></thead><tbody>{% for r in recent_sales %}<tr><td><b>{{ r.invoice_no }}</b></td><td>{{ r.sale_date }}</td><td>{{ r.customer_name or 'Walk-in customer' }}</td><td class="align-right">₹{{ '%.2f'|format(r.total) }}</td><td><a class="table-action" href="{{ url_for('sales_invoice', sale_id=r.id) }}">View bill</a></td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="empty-state compact"><small>No counter sales recorded yet.</small></div>{% endif %}</section>
+{% endblock %}
