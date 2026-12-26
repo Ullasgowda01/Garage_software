@@ -1,13 +1,17 @@
-"""Native Windows desktop launcher using PyWebView (Edge WebView2) and Waitress."""
+"""Native Windows desktop launcher using PyWebView (Edge WebView2), Waitress, and Save As bridge."""
 from __future__ import annotations
 
 import logging
 import os
+import shutil
+import subprocess
 import sys
+import urllib.request
 from pathlib import Path
+from typing import Any
 
 from desktop.instance_manager import SingleInstanceGuard
-from desktop.paths import ensure_data_layout
+from desktop.paths import ensure_data_layout, get_downloads_dir
 from desktop.server import LocalWaitressServer
 from version import APP_NAME, APP_VERSION
 
@@ -42,10 +46,114 @@ def _show_error_dialog(title: str, message: str) -> None:
         print(f"{title}: {message}", file=sys.stderr)
 
 
+def _open_in_os(target: Path, select_folder: bool = False) -> None:
+    if os.name == "nt":
+        if select_folder and target.is_file():
+            subprocess.Popen(["explorer", "/select,", str(target)])
+        else:
+            folder = target.parent if (select_folder and target.is_file()) else target
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+    elif sys.platform == "darwin":
+        if select_folder and target.is_file():
+            subprocess.Popen(["open", "-R", str(target)])
+        else:
+            subprocess.Popen(["open", str(target.parent if select_folder and target.is_file() else target)])
+
+
+class DesktopBridge:
+    """Secure Python-JS bridge for native Windows Save As dialogs and opening exported files."""
+
+    def __init__(self, base_url: str, exports_dir: Path, logger: logging.Logger) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.exports_dir = exports_dir.resolve()
+        self.exports_dir.mkdir(parents=True, exist_ok=True)
+        self.logger = logger
+        self.window: Any = None
+        self._approved_saved_files: set[Path] = set()
+
+    def attach_window(self, window: Any) -> None:
+        self.window = window
+
+    def _stage_export(self, url_path: str, suggested_filename: str) -> Path:
+        if not url_path.startswith("/") or url_path.startswith("//"):
+            raise ValueError("Invalid export path.")
+        safe_name = Path(suggested_filename or "export.dat").name
+        staged_path = (self.exports_dir / safe_name).resolve()
+        if staged_path.parent != self.exports_dir:
+            raise ValueError("Invalid export destination.")
+
+        req = urllib.request.Request(f"{self.base_url}{url_path}", method="GET")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"Export failed (HTTP {resp.status}).")
+            data = resp.read()
+        if not data:
+            raise RuntimeError("Exported file was empty.")
+        staged_path.write_bytes(data)
+        return staged_path
+
+    def save_export(self, url_path: str, suggested_filename: str, kind: str = "csv") -> dict[str, Any]:
+        """Generate export in approved exports_dir, prompt native Save As, and verify saved file."""
+        try:
+            staged_path = self._stage_export(url_path, suggested_filename)
+            if self.window is None:
+                return {"ok": False, "error": "Desktop window is not ready."}
+
+            try:
+                import webview
+                save_dialog = getattr(getattr(webview, "FileDialog", None), "SAVE", None) or getattr(webview, "SAVE_DIALOG", 30)
+            except ImportError:
+                save_dialog = 30
+            file_types = ("PDF Files (*.pdf)",) if kind == "pdf" else ("CSV Files (*.csv)",)
+            downloads = get_downloads_dir()
+
+            chosen = self.window.create_file_dialog(
+                save_dialog,
+                directory=str(downloads),
+                save_filename=staged_path.name,
+                file_types=file_types,
+            )
+            if not chosen:
+                return {"ok": False, "cancelled": True}
+
+            dest_raw = chosen[0] if isinstance(chosen, (list, tuple)) else chosen
+            dest = Path(str(dest_raw)).resolve()
+            shutil.copy2(staged_path, dest)
+            if not dest.is_file() or dest.stat().st_size == 0:
+                return {"ok": False, "error": "File could not be verified after saving."}
+
+            self._approved_saved_files.add(dest)
+            self.logger.info("Saved %s export to %s (%d bytes)", kind.upper(), dest, dest.stat().st_size)
+            return {
+                "ok": True,
+                "cancelled": False,
+                "saved_path": str(dest),
+                "filename": dest.name,
+                "kind": kind,
+            }
+        except Exception as exc:
+            self.logger.exception("Desktop export failed")
+            return {"ok": False, "cancelled": False, "error": str(exc)}
+
+    def open_saved_file(self, file_path: str) -> dict[str, Any]:
+        target = Path(str(file_path)).resolve()
+        if target not in self._approved_saved_files or not target.is_file():
+            return {"ok": False, "error": "File is not available."}
+        _open_in_os(target, select_folder=False)
+        return {"ok": True}
+
+    def open_saved_folder(self, file_path: str) -> dict[str, Any]:
+        target = Path(str(file_path)).resolve()
+        if target not in self._approved_saved_files or not target.exists():
+            return {"ok": False, "error": "Folder is not available."}
+        _open_in_os(target, select_folder=True)
+        return {"ok": True}
+
+
 def main() -> int:
     layout = ensure_data_layout()
     logger = _setup_logging(layout["logs_dir"])
-    logger.info("Starting %s v%s", APP_NAME, APP_VERSION)
+    logger.info("Starting %s v%s | DB path: %s", APP_NAME, APP_VERSION, layout["db_path"])
 
     guard = SingleInstanceGuard(lock_dir=layout["logs_dir"])
     if not guard.acquire():
@@ -59,6 +167,11 @@ def main() -> int:
     try:
         import app as garage_app
         garage_app.init_db()
+        integrity = garage_app.check_db_integrity()
+        if integrity != "ok":
+            raise RuntimeError(f"Database integrity check failed: {integrity}")
+        logger.info("Database initialized and integrity verified at %s", garage_app.DB_PATH)
+
         server = LocalWaitressServer(garage_app.app, port=0)
         server.start()
         if not server.wait_until_healthy(timeout_seconds=15.0):
@@ -66,6 +179,9 @@ def main() -> int:
             raise RuntimeError(f"Failed to start local application server: {err}")
 
         import webview
+        webview.settings["ALLOW_DOWNLOADS"] = True
+
+        bridge = DesktopBridge(server.base_url, layout["exports_dir"], logger)
         window = webview.create_window(
             f"{APP_NAME} — Garage Management",
             server.base_url,
@@ -73,7 +189,9 @@ def main() -> int:
             height=820,
             min_size=(960, 640),
             text_select=True,
+            js_api=bridge,
         )
+        bridge.attach_window(window)
         gui_backend = "edgechromium" if os.name == "nt" else None
         webview.start(gui=gui_backend, private_mode=False)
         return 0

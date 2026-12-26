@@ -45,6 +45,8 @@
           href="{{ url_for('settings') }}"><span>⚙</span> Shop & Backup Settings</a>
         <a class="nav-link {% if request.endpoint == 'whatsapp_automation_settings' %}active{% endif %}"
           href="{{ url_for('whatsapp_automation_settings') }}"><span>✉</span> WhatsApp Automation</a>
+        <a class="nav-link {% if request.endpoint == 'help_guide' %}active{% endif %}"
+          href="{{ url_for('help_guide') }}"><span>?</span> Getting Started &amp; Help</a>
       </nav>
       {% if owner_has_pin and owner_unlocked %}
       <div class="sidebar-bottom">

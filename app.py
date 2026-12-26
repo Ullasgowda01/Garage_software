@@ -434,6 +434,12 @@ def init_db() -> None:
             conn.execute(f"PRAGMA user_version = {int(SCHEMA_VERSION)}")
 
 
+def check_db_integrity() -> str:
+    with db_conn() as conn:
+        row = conn.execute("PRAGMA integrity_check").fetchone()
+        return str(row[0]) if row else "unknown"
+
+
 def make_backup() -> Path:
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     destination = BACKUP_DIR / f"garage_backup_{stamp}.sqlite3"
@@ -1879,7 +1885,8 @@ def validate_and_restore_backup(source_path: Path) -> Path:
         raise ValueError("Invalid backup file format. Only SQLite database backups are supported.")
 
     required_tables = {"settings", "parts", "customers", "purchases", "sales", "services", "stock_movements"}
-    src_conn = sqlite3.connect(f"file:{source_path.resolve()}?mode=ro", uri=True)
+    src_uri = f"{source_path.resolve().as_uri()}?mode=ro"
+    src_conn = sqlite3.connect(src_uri, uri=True)
     try:
         integrity = src_conn.execute("PRAGMA integrity_check").fetchone()
         if not integrity or integrity[0] != "ok":
@@ -1894,7 +1901,7 @@ def validate_and_restore_backup(source_path: Path) -> Path:
         src_conn.close()
 
     safety_backup = make_backup()
-    src_conn = sqlite3.connect(f"file:{source_path.resolve()}?mode=ro", uri=True)
+    src_conn = sqlite3.connect(src_uri, uri=True)
     dst_conn = connect()
     try:
         src_conn.backup(dst_conn)
@@ -1956,7 +1963,7 @@ def export_stock():
     for row in rows:
         writer.writerow([csv_safe(v) for v in row])
     return Response("\ufeff" + output.getvalue(), mimetype="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": "attachment; filename=swarnagowri_stock.csv"})
+                    headers={"Content-Disposition": f"attachment; filename=SwarnaGowri_Stock_Report_{date.today().strftime('%Y%m%d')}.csv"})
 
 
 @app.get("/export/reports.csv")
@@ -1981,7 +1988,12 @@ def export_reports():
         for row in conn.execute("SELECT purchase_date,purchase_no,supplier_name,subtotal FROM purchases WHERE purchase_date BETWEEN ? AND ? ORDER BY purchase_date", (start, end)):
             writer.writerow([csv_safe(v) for v in ["Purchase", row[0], row[1], row[2], "", row[3]]])
     return Response("\ufeff" + output.getvalue(), mimetype="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": f"attachment; filename=swarnagowri_reports_{start}_to_{end}.csv"})
+                    headers={"Content-Disposition": f"attachment; filename=SwarnaGowri_Reports_{start}_to_{end}.csv"})
+
+
+@app.get("/help")
+def help_guide():
+    return render_template("help.html", data_root=str(INSTANCE_DIR), db_path=str(DB_PATH), backups_dir=str(BACKUP_DIR))
 
 
 @app.route("/setup", methods=["GET", "POST"])

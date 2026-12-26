@@ -1,4 +1,4 @@
-"""Core logic for structured .sgbackup archives, integrity verification, restore, and migration."""
+"""Core logic for structured .sgbackup archives, diagnostics, integrity verification, restore, and migration."""
 from __future__ import annotations
 
 import hashlib
@@ -27,6 +27,10 @@ TRACKED_COUNT_TABLES = (
 SENSITIVE_SETTING_KEYS = ("owner_pin_hash", "owner_recovery_hash", "whatsapp_webhook_sync_token")
 
 
+def _ro_uri(path: Path) -> str:
+    return f"{path.resolve().as_uri()}?mode=ro"
+
+
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -36,7 +40,7 @@ def _sha256_file(path: Path) -> str:
 
 
 def _db_record_counts(db_path: Path) -> dict[str, int]:
-    conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+    conn = sqlite3.connect(_ro_uri(db_path), uri=True)
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         counts: dict[str, int] = {}
@@ -48,7 +52,7 @@ def _db_record_counts(db_path: Path) -> dict[str, int]:
 
 
 def _db_integrity_and_version(db_path: Path) -> tuple[str, int, set[str]]:
-    conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+    conn = sqlite3.connect(_ro_uri(db_path), uri=True)
     try:
         integrity = str(conn.execute("PRAGMA integrity_check").fetchone()[0])
         user_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -56,6 +60,71 @@ def _db_integrity_and_version(db_path: Path) -> tuple[str, int, set[str]]:
         return integrity, user_ver, tables
     finally:
         conn.close()
+
+
+def default_backup_path(data_layout: dict[str, Path]) -> Path:
+    backups_root = data_layout.get("backups_root") or data_layout["backups_dir"]
+    backups_root.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    return backups_root / f"SwarnaGowri_Backup_{stamp}.sgbackup"
+
+
+def get_database_diagnostics(data_layout: dict[str, Path] | None = None) -> dict[str, Any]:
+    """Inspect the expected database path without ever creating an empty database."""
+    layout = data_layout or ensure_data_layout(create_dirs=False)
+    db_path = layout["db_path"]
+    info: dict[str, Any] = {
+        "data_root": str(layout["data_root"]),
+        "db_path": str(db_path),
+        "backups_root": str(layout.get("backups_root") or layout["backups_dir"]),
+        "exists": False,
+        "size_bytes": 0,
+        "last_modified": "—",
+        "integrity": "Not checked",
+        "status": "Not initialized",
+        "record_counts": {},
+    }
+    if not db_path.exists():
+        return info
+    if not db_path.is_file():
+        info["status"] = "Database unavailable"
+        return info
+
+    stat = db_path.stat()
+    info["exists"] = True
+    info["size_bytes"] = int(stat.st_size)
+    info["last_modified"] = datetime.fromtimestamp(stat.st_mtime).strftime("%d %b %Y, %I:%M %p")
+
+    if stat.st_size < 100:
+        info["status"] = "Database integrity error"
+        info["integrity"] = "File is empty or incomplete"
+        return info
+
+    with db_path.open("rb") as fh:
+        if fh.read(16) != b"SQLite format 3\x00":
+            info["status"] = "Database integrity error"
+            info["integrity"] = "File is not a valid SQLite database"
+            return info
+
+    try:
+        integrity, _, tables = _db_integrity_and_version(db_path)
+        info["integrity"] = integrity
+        if integrity != "ok":
+            info["status"] = "Database integrity error"
+            return info
+        if not REQUIRED_TABLES.issubset(tables):
+            info["status"] = "Database integrity error"
+            info["integrity"] = "Missing required tables"
+            return info
+        info["record_counts"] = _db_record_counts(db_path)
+        info["status"] = "Initialized"
+    except sqlite3.DatabaseError:
+        info["status"] = "Database integrity error"
+        info["integrity"] = "Database file is corrupted"
+    except sqlite3.Error:
+        info["status"] = "Database unavailable"
+        info["integrity"] = "Unable to read database"
+    return info
 
 
 def is_main_app_running(data_layout: dict[str, Path] | None = None) -> bool:
@@ -97,15 +166,18 @@ def _open_zip_read(path: Path, password: str | None = None):
 
 def create_structured_backup(
     data_layout: dict[str, Path],
-    output_path: Path,
+    output_path: Path | None = None,
     password: str | None = None,
 ) -> dict[str, Any]:
     """Create a structured .sgbackup archive without PINs or WhatsApp tokens."""
     db_path = data_layout["db_path"]
     if not db_path.is_file():
-        raise FileNotFoundError(f"Database not found at {db_path}")
+        raise FileNotFoundError(
+            "No garage database has been initialized yet. Please open SWARNA GOWRI AUTO WORLD first."
+        )
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+    dest = output_path or default_backup_path(data_layout)
+    dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp_s:
         tmp = Path(tmp_s)
         staged_db_dir = tmp / "database"
@@ -121,7 +193,6 @@ def create_structured_backup(
             dst.close()
             src.close()
 
-        # Scrub owner PIN hashes and tokens from the backup archive
         clean_conn = sqlite3.connect(staged_db)
         try:
             placeholders = ",".join("?" for _ in SENSITIVE_SETTING_KEYS)
@@ -171,17 +242,21 @@ def create_structured_backup(
             "created_at": datetime.now().isoformat(timespec="seconds"),
             "integrity_result": integrity,
             "record_counts": counts,
+            "total_records": sum(counts.values()),
             "checksums": checksums,
             "password_protected": bool(password),
+            "archive_path": str(dest),
+            "archive_filename": dest.name,
         }
         manifest_path = tmp / "manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-        with _open_zip_write(output_path, password=password) as zf:
+        with _open_zip_write(dest, password=password) as zf:
             zf.write(manifest_path, "manifest.json")
             for arc_name in sorted(checksums):
                 zf.write(tmp / arc_name, arc_name)
 
+        manifest["archive_size_bytes"] = dest.stat().st_size
         return manifest
 
 
@@ -248,8 +323,9 @@ def restore_structured_backup(
 
     safety_path: Path | None = None
     if db_path.is_file():
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        safety_path = data_layout["backups_dir"] / f"pre_restore_safety_{stamp}.sgbackup"
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        backups_root = data_layout.get("backups_root") or data_layout["backups_dir"]
+        safety_path = backups_root / f"PreRestore_Safety_{stamp}.sgbackup"
         create_structured_backup(data_layout, safety_path)
 
     with tempfile.TemporaryDirectory() as tmp_s:
@@ -281,11 +357,13 @@ def restore_structured_backup(
     restored_counts = _db_record_counts(db_path)
     if restored_counts != verification["record_counts"]:
         raise RuntimeError("Post-restore record count verification failed.")
+    mismatches = reconcile_stock_against_movements(db_path)
 
     return {
         "restored": True,
         "safety_backup": str(safety_path) if safety_path else "",
         "record_counts": restored_counts,
+        "stock_mismatches": mismatches,
     }
 
 
@@ -310,7 +388,7 @@ def preview_legacy_migration(source_db_path: Path) -> dict[str, Any]:
 
 def reconcile_stock_against_movements(db_path: Path) -> list[dict[str, Any]]:
     """Return any parts whose qty differs from sum(stock_movements.qty_change)."""
-    conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
+    conn = sqlite3.connect(_ro_uri(db_path), uri=True)
     conn.row_factory = sqlite3.Row
     try:
         mismatches = []
@@ -347,8 +425,9 @@ def migrate_existing_database(
 
     safety_path: Path | None = None
     if target_db.is_file():
-        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        safety_path = data_layout["backups_dir"] / f"pre_migration_safety_{stamp}.sgbackup"
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        backups_root = data_layout.get("backups_root") or data_layout["backups_dir"]
+        safety_path = backups_root / f"PreMigration_Safety_{stamp}.sgbackup"
         create_structured_backup(data_layout, safety_path)
 
     target_db.parent.mkdir(parents=True, exist_ok=True)
@@ -361,7 +440,6 @@ def migrate_existing_database(
         dst.close()
         src.close()
 
-    # Scrub any sensitive keys so owner sets fresh PIN & WhatsApp credentials on the new machine
     conn = sqlite3.connect(target_db)
     try:
         placeholders = ",".join("?" for _ in SENSITIVE_SETTING_KEYS)

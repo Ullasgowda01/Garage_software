@@ -13,7 +13,7 @@ import app as garage
 import owner_auth
 import secrets_store
 from backup_migration import core as bm_core
-from desktop import instance_manager, paths, server
+from desktop import instance_manager, launcher, paths, server
 from version import SCHEMA_VERSION
 from webhook_receiver import app as wh_receiver
 
@@ -232,6 +232,118 @@ class DesktopArchitectureTests(unittest.TestCase):
         with garage.db_conn() as conn:
             st = conn.execute("SELECT status FROM whatsapp_deliveries WHERE wa_message_id='wamid.MODEB1'").fetchone()[0]
             self.assertEqual(st, "Delivered")
+
+    def test_database_diagnostics_shared_path_and_corrupt_detection(self):
+        # 1. Missing DB reports 'Not initialized' without creating an empty DB
+        empty_root = self.root / "FreshInstall"
+        fresh_layout = paths.ensure_data_layout(empty_root, create_dirs=False)
+        diag_missing = bm_core.get_database_diagnostics(fresh_layout)
+        self.assertEqual(diag_missing["status"], "Not initialized")
+        self.assertFalse(diag_missing["exists"])
+        self.assertFalse(fresh_layout["db_path"].exists())
+
+        # 2. Corrupt DB reports 'Database integrity error'
+        fresh_layout["db_dir"].mkdir(parents=True, exist_ok=True)
+        fresh_layout["db_path"].write_bytes(b"corrupted bytes" * 20)
+        diag_bad = bm_core.get_database_diagnostics(fresh_layout)
+        self.assertEqual(diag_bad["status"], "Database integrity error")
+
+        # 3. Main app and utility resolve identical DB_PATH and see saved customer
+        self.assertEqual(garage.DB_PATH, self.layout["db_path"])
+        with garage.db_conn() as conn:
+            conn.execute(
+                "INSERT INTO parts(part_no,name,qty,min_qty,purchase_price,sale_price,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                ("SP99", "Cable", 5, 1, 50, 90, "2026-12-27 00:00:00", "2026-12-27 00:00:00"),
+            )
+            pid = conn.execute("SELECT id FROM parts WHERE part_no='SP99'").fetchone()[0]
+        self.client.post("/sales/new", data={
+            "customer_name": "Tharun Kumar", "customer_phone": "9888877766",
+            "sale_date": "2026-12-27", "part_id": str(pid), "qty": "1", "rate": "90",
+        })
+        diag_ok = bm_core.get_database_diagnostics(self.layout)
+        self.assertEqual(diag_ok["status"], "Initialized")
+        self.assertEqual(diag_ok["integrity"], "ok")
+        self.assertEqual(diag_ok["record_counts"]["customers"], 1)
+        self.assertEqual(diag_ok["record_counts"]["sales"], 1)
+
+        # 4. Default backup filename & location
+        def_path = bm_core.default_backup_path(self.layout)
+        self.assertEqual(def_path.parent, self.layout["backups_root"])
+        self.assertTrue(def_path.name.startswith("SwarnaGowri_Backup_"))
+        self.assertTrue(def_path.name.endswith(".sgbackup"))
+
+    def test_desktop_bridge_save_as_csv_pdf_and_cancel(self):
+        # Seed a part, sale, and service
+        with garage.db_conn() as conn:
+            conn.execute(
+                "INSERT INTO parts(part_no,name,qty,min_qty,purchase_price,sale_price,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                ("DL01", "Filter", 10, 2, 100, 150, "2026-12-27 00:00:00", "2026-12-27 00:00:00"),
+            )
+            pid = conn.execute("SELECT id FROM parts WHERE part_no='DL01'").fetchone()[0]
+        self.client.post("/sales/new", data={
+            "customer_name": "Buyer", "customer_phone": "9888811122",
+            "sale_date": "2026-12-27", "part_id": str(pid), "qty": "1", "rate": "150",
+        })
+        self.client.post("/services/new", data={
+            "customer_name": "Rider", "customer_phone": "9888811133",
+            "vehicle_no": "KA16EX1111", "vehicle_model": "Shine", "last_km": "5000",
+            "service_date": "2026-12-27", "labour_name": "Wash", "labour_amount": "100",
+        })
+        with garage.db_conn() as conn:
+            sale_id = conn.execute("SELECT id FROM sales LIMIT 1").fetchone()[0]
+            svc_id = conn.execute("SELECT id FROM services LIMIT 1").fetchone()[0]
+
+        srv = server.LocalWaitressServer(garage.app, port=0)
+        srv.start()
+        try:
+            self.assertTrue(srv.wait_until_healthy(timeout_seconds=10.0))
+            import logging
+            bridge = launcher.DesktopBridge(srv.base_url, self.layout["exports_dir"], logging.getLogger("test"))
+            fake_window = MagicMock()
+            bridge.attach_window(fake_window)
+
+            # 1. Save Stock CSV
+            stock_dest = self.root / "SwarnaGowri_Stock_Report.csv"
+            fake_window.create_file_dialog.return_value = [str(stock_dest)]
+            res_csv = bridge.save_export("/export/stock.csv", "SwarnaGowri_Stock_Report.csv", "csv")
+            self.assertTrue(res_csv["ok"])
+            self.assertTrue(stock_dest.is_file())
+            self.assertIn("DL01", stock_dest.read_text(encoding="utf-8-sig"))
+
+            # 2. Save Reports CSV
+            rep_dest = self.root / "SwarnaGowri_Reports.csv"
+            fake_window.create_file_dialog.return_value = [str(rep_dest)]
+            res_rep = bridge.save_export("/export/reports.csv?from=2026-12-01&to=2026-12-31", "SwarnaGowri_Reports.csv", "csv")
+            self.assertTrue(res_rep["ok"])
+            self.assertIn("Buyer", rep_dest.read_text(encoding="utf-8-sig"))
+
+            # 3. Save Sales & Service PDFs
+            sale_pdf = self.root / "SAL.pdf"
+            fake_window.create_file_dialog.return_value = [str(sale_pdf)]
+            self.assertTrue(bridge.save_export(f"/sales/{sale_id}/pdf", "SAL.pdf", "pdf")["ok"])
+            self.assertTrue(sale_pdf.read_bytes().startswith(b"%PDF-"))
+
+            svc_pdf = self.root / "SVC.pdf"
+            fake_window.create_file_dialog.return_value = [str(svc_pdf)]
+            self.assertTrue(bridge.save_export(f"/services/{svc_id}/pdf", "SVC.pdf", "pdf")["ok"])
+            self.assertTrue(svc_pdf.read_bytes().startswith(b"%PDF-"))
+
+            # 4. Cancel Save As -> cancelled=True, ok=False
+            fake_window.create_file_dialog.return_value = None
+            res_cancel = bridge.save_export("/export/stock.csv", "Cancel.csv", "csv")
+            self.assertFalse(res_cancel["ok"])
+            self.assertTrue(res_cancel["cancelled"])
+
+            # 5. Reject external/invalid URL paths
+            res_bad = bridge.save_export("//evil.example/a", "evil.csv", "csv")
+            self.assertFalse(res_bad["ok"])
+        finally:
+            srv.stop()
+
+    def test_help_guide_page_loads(self):
+        resp = self.client.get("/help")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("Getting Started &amp; Data Protection", resp.get_data(as_text=True))
 
 
 if __name__ == "__main__":

@@ -280,4 +280,61 @@
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeQuickPartModal();
   });
+
+  // Native Windows Save As integration when running inside PyWebView
+  function showDesktopSaveModal(result) {
+    let modal = document.getElementById("desktop-save-modal");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "desktop-save-modal";
+      modal.className = "modal-backdrop";
+      modal.innerHTML = `
+        <section class="modal-card" role="dialog" aria-modal="true" style="max-width:520px">
+          <div class="modal-heading">
+            <div>
+              <p class="eyebrow">FILE SAVED</p>
+              <h2 id="desktop-save-title">File saved successfully.</h2>
+            </div>
+            <button type="button" class="modal-close" data-close-save-modal aria-label="Close">×</button>
+          </div>
+          <p class="muted" style="margin:0 0 8px">Saved location:</p>
+          <p id="desktop-save-path" style="background:#f5f8fd;border:1px solid #dce5f2;border-radius:8px;padding:10px 12px;font-family:monospace;font-size:11px;word-break:break-all;margin:0 0 16px"></p>
+          <div class="form-actions">
+            <button type="button" class="btn btn-outline" id="desktop-open-folder">Open Folder</button>
+            <button type="button" class="btn btn-outline" id="desktop-open-file">Open File</button>
+            <button type="button" class="btn btn-primary" data-close-save-modal>Close</button>
+          </div>
+        </section>`;
+      document.body.appendChild(modal);
+      modal.addEventListener("click", (e) => {
+        if (e.target.closest("[data-close-save-modal]") || e.target === modal) modal.hidden = true;
+      });
+    }
+    const label = result.kind === "pdf" ? "PDF file saved successfully." : "CSV file saved successfully.";
+    modal.querySelector("#desktop-save-title").textContent = label;
+    modal.querySelector("#desktop-save-path").textContent = result.saved_path;
+    modal.querySelector("#desktop-open-file").onclick = () => window.pywebview.api.open_saved_file(result.saved_path);
+    modal.querySelector("#desktop-open-folder").onclick = () => window.pywebview.api.open_saved_folder(result.saved_path);
+    modal.hidden = false;
+  }
+
+  document.addEventListener("click", async (event) => {
+    const link = event.target.closest("a[data-desktop-save]");
+    if (!link) return;
+    if (!window.pywebview || !window.pywebview.api || !window.pywebview.api.save_export) return;
+    event.preventDefault();
+    const urlPath = link.getAttribute("href");
+    const filename = link.dataset.filename || "export";
+    const kind = link.dataset.kind || "csv";
+    try {
+      const res = await window.pywebview.api.save_export(urlPath, filename, kind);
+      if (res && res.ok) {
+        showDesktopSaveModal(res);
+      } else if (res && !res.cancelled && res.error) {
+        window.alert(`Could not save file: ${res.error}`);
+      }
+    } catch (err) {
+      window.alert(`Could not save file: ${err && err.message ? err.message : err}`);
+    }
+  });
 })();

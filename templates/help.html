@@ -1,0 +1,57 @@
+{% extends 'base.html' %}
+{% block title %}Getting Started & Data Protection{% endblock %}
+{% block breadcrumb %}Help &amp; Data Protection{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">USER GUIDE</p>
+    <h1>Getting Started &amp; Data Protection</h1>
+    <p class="muted">Simple step-by-step instructions for daily use, backups, restoring data, and migrating to a new computer.</p>
+  </div>
+</div>
+
+<div class="content-grid two-col">
+  <section class="panel form-panel">
+    <h2>1. First Time Setup</h2>
+    <ol class="guide-steps">
+      <li><b>Install the software:</b> Run <code>SwarnaGowriAutoWorld_Setup.exe</code> on your Windows computer.</li>
+      <li><b>Open the main application:</b> Launch <b>SWARNA GOWRI AUTO WORLD</b> from the Start Menu or Desktop shortcut. Your local database is created automatically.</li>
+      <li><b>Create the Owner PIN:</b> Choose a 4–8 digit PIN and save your offline recovery code in a safe place.</li>
+      <li><b>Enter shop details:</b> Verify your business name, address, and contact numbers printed on invoices.</li>
+      <li><b>Start billing &amp; inventory:</b> Add spare parts, record purchases, and create sales or service bills—even without internet.</li>
+    </ol>
+  </section>
+
+  <section class="panel form-panel">
+    <h2>2. Creating a Backup</h2>
+    <ol class="guide-steps">
+      <li>Open <b>Backup &amp; Migration Utility</b> from the Start Menu.</li>
+      <li>Click <b>A. Create Backup</b> (you can optionally set a password).</li>
+      <li>Your protected <code>.sgbackup</code> archive is saved automatically in your backup folder.</li>
+      <li>Click <b>Save a Copy Elsewhere</b> to copy the backup to a USB drive or cloud-synced folder.</li>
+    </ol>
+    <p class="field-help">Daily automatic snapshots are also kept in: <code>{{ backups_dir }}</code></p>
+  </section>
+
+  <section class="panel form-panel">
+    <h2>3. Restoring a Backup</h2>
+    <ol class="guide-steps">
+      <li>Close the main <b>SWARNA GOWRI AUTO WORLD</b> window first.</li>
+      <li>Open <b>Backup &amp; Migration Utility</b> from the Start Menu.</li>
+      <li>Click <b>B. Restore Backup</b> and select your <code>.sgbackup</code> file.</li>
+      <li>Review the record counts and confirm. A safety backup of your current database is created automatically before restoring.</li>
+    </ol>
+  </section>
+
+  <section class="panel form-panel">
+    <h2>4. Migration (Only for Existing Data)</h2>
+    <p class="muted" style="margin-bottom:10px">Use migration <b>only</b> when transferring existing business data from another computer or an older installation. You do not need migration for a fresh installation.</p>
+    <ol class="guide-steps">
+      <li>Close the main application.</li>
+      <li>Open <b>Backup &amp; Migration Utility</b> and click <b>D. Migrate Existing Data</b>.</li>
+      <li>Select your old <code>garage.db</code> file, review the preview counts, and confirm.</li>
+      <li>After migration, re-enter your WhatsApp API credentials in <b>Settings → WhatsApp Automation</b> (secrets are never copied between computers).</li>
+    </ol>
+  </section>
+</div>
+{% endblock %}

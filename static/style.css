@@ -82,6 +82,7 @@ input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-
 .recovery-code-box strong{font-family:monospace;font-size:22px;letter-spacing:2px;color:#102d63}
 .token-input-wrap{display:flex;gap:8px;align-items:center}
 .token-input-wrap input{flex:1}
+.guide-steps{margin:10px 0 6px;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:1.55;color:#334155}
 .wa-delivery-log{margin-top:16px;padding-top:14px;border-top:1px solid #e9eef5}
 .wa-delivery-log h3{font-size:11px;color:#334766;margin:0 0 9px}
 .wa-delivery-list{display:flex;flex-direction:column;gap:8px}
