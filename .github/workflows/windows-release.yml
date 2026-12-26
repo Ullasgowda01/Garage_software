@@ -17,13 +17,48 @@ jobs:
           architecture: "x64"
       - name: Install NSIS
         run: choco install nsis -y
+      - name: Detect and Register NSIS in PATH
+        shell: pwsh
+        run: |
+          $candidates = @(
+            (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source,
+            "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+            "$env:ProgramFiles\NSIS\makensis.exe",
+            "$env:ChocolateyInstall\bin\makensis.exe"
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          $makensis = $candidates | Select-Object -First 1
+          if (-not $makensis) {
+            throw "NSIS makensis.exe not found after Chocolatey install."
+          }
+          $nsisDir = Split-Path -Parent $makensis
+          $nsisDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          Write-Host "Found makensis at: $makensis"
+          $ver = & $makensis /VERSION
+          Write-Host "NSIS version: $ver"
       - name: Download WebView2 Evergreen Bootstrapper
+        shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path redist | Out-Null
           Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile "redist\MicrosoftEdgeWebview2Setup.exe"
       - name: Build Windows Release
         shell: pwsh
         run: .\build_windows.ps1
+      - name: Verify Release Outputs
+        shell: pwsh
+        run: |
+          $expected = @(
+            "release/windows/SwarnaGowriAutoWorld_Setup.exe",
+            "release/windows/SwarnaGowriBackupMigration.exe",
+            "release/windows/Installation_Guide.pdf",
+            "release/windows/WhatsApp_Configuration_Guide.pdf",
+            "release/windows/Backup_Restore_Guide.pdf",
+            "release/windows/Release_Notes.pdf",
+            "release/windows/SHA256SUMS.txt"
+          )
+          foreach ($f in $expected) {
+            if (-not (Test-Path $f)) { throw "Missing expected release artifact: $f" }
+          }
+          Get-Content release/windows/SHA256SUMS.txt
       - name: Upload Release Artifacts
         uses: actions/upload-artifact@v4
         with:
