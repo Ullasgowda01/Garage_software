@@ -62,6 +62,18 @@
   </div>
 
   <div class="divider"></div>
+  <h2>Job Card &amp; Workshop Configuration</h2>
+  <div class="form-grid two compact-fields">
+    <label>Workshop operating hours<input name="jc_operating_hours" value="{{ values.jc_operating_hours or '8:30 AM - 6:30 PM' }}" maxlength="60"></label>
+    <label>Lunch timing<input name="jc_lunch_timing" value="{{ values.jc_lunch_timing or '1:30 PM - 2:30 PM' }}" maxlength="60"></label>
+    <label>Mechanics (comma-separated)<input name="jc_mechanics_list" value="{{ values.jc_mechanics_list or 'Ravi, Kiran, Mahesh' }}" maxlength="300"></label>
+    <label>Supervisors (comma-separated)<input name="jc_supervisors_list" value="{{ values.jc_supervisors_list or 'Suprith MS' }}" maxlength="300"></label>
+    <label class="span-2">Oil brands list (comma-separated)<input name="jc_oil_brands" value="{{ values.jc_oil_brands or 'Hero Genuine Oil 4T Plus, Castrol Power1, Motul 3000, Gulf Pride' }}" maxlength="300"></label>
+    <label class="span-2">Job Card damage declaration<input name="jc_damage_declaration" value="{{ values.jc_damage_declaration }}" maxlength="300"></label>
+    <label class="span-2">Delivery acknowledgment statement<input name="jc_delivery_acknowledgment" value="{{ values.jc_delivery_acknowledgment }}" maxlength="300"></label>
+  </div>
+
+  <div class="divider"></div>
   <h2>Backup folder</h2>
   <p class="muted small-copy">Choose a Google Drive-synced folder to keep a second copy of your records. Daily backups are also kept on this computer.</p>
   <label>Synced folder path<input name="cloud_backup_path" value="{{ values.cloud_backup_path }}" maxlength="500" placeholder="Your Google Drive backup folder path"><small class="field-help">Leave blank to keep computer backups only.</small></label>

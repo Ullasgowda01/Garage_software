@@ -1,0 +1,140 @@
+{% extends 'base.html' %}{% block title %}Job Card #{{ jc.job_card_number }}{% endblock %}{% block breadcrumb %}<a href="{{ url_for('job_card_dashboard') }}">Job Cards</a> › Job Card #{{ jc.job_card_number }}{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">QUICK SERVICE JOB CARD</p>
+    <h1>Job Card #{{ jc.job_card_number }} · {{ jc.registration_no }}</h1>
+    <p class="muted">{{ jc.customer_name }} · {{ jc.vehicle_model }} · Status: <b>{{ jc.status }}</b></p>
+  </div>
+  <div class="heading-actions">
+    <a class="btn btn-outline" href="{{ url_for('job_card_edit', jc_id=jc.id) }}">✎ Edit Job Card</a>
+    <a class="btn btn-outline" href="{{ url_for('job_card_delivery_page', jc_id=jc.id) }}">✓ Delivery Management</a>
+    <a class="btn btn-outline" href="{{ url_for('job_card_print_preview', jc_id=jc.id) }}">⎙ Print Preview</a>
+    <a class="btn btn-outline" href="{{ url_for('job_card_pdf_download', jc_id=jc.id) }}" data-desktop-save data-kind="pdf" data-filename="JobCard_{{ jc.job_card_number }}.pdf">⬇ Download PDF</a>
+    {% if linked_service %}
+    <a class="btn btn-primary" href="{{ url_for('service_invoice', service_id=linked_service.id) }}">Open Service Invoice ({{ linked_service.invoice_no }})</a>
+    {% else %}
+    <a class="btn btn-primary" href="{{ url_for('service_new', job_card_id=jc.id) }}">Create Service Invoice from Job Card</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="two-column">
+  <div class="panel">
+    <h2>Customer &amp; Motorcycle</h2>
+    <p><b>Customer:</b> {{ jc.customer_name }} (Good Life: {{ 'Yes' if jc.good_life_holder else 'No' }})</p>
+    <p><b>Mobile:</b> {{ jc.mobile_number or '—' }} · <b>Address:</b> {{ jc.customer_address or '—' }}</p>
+    <p><b>Vehicle:</b> {{ jc.registration_no }} · {{ jc.vehicle_model }} ({{ jc.vehicle_colour or '—' }})</p>
+    <p><b>KM:</b> {{ jc.km_reading or '—' }} · <b>Warranty:</b> {{ jc.warranty_type }}</p>
+    <p><b>Mechanic:</b> {{ jc.mechanic_name or '—' }} · <b>Supervisor:</b> {{ jc.supervisor_name or '—' }}</p>
+    <p><b>Expected Delivery:</b> {{ jc.expected_delivery_date or '—' }} {{ jc.expected_delivery_time or '' }}</p>
+  </div>
+
+  <form method="post" action="{{ url_for('job_card_update_status', jc_id=jc.id) }}" class="panel form-panel">
+    <h2>Update Job Card Status</h2>
+    <div class="form-grid two">
+      <label>Status
+        <select name="status">
+          {% for st in statuses %}<option value="{{ st }}" {% if jc.status == st %}selected{% endif %}>{{ st }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>Operator / Supervisor <input name="operator_name" value="{{ jc.supervisor_name or 'Supervisor' }}" maxlength="60"></label>
+      <label class="span-2">Remarks <input name="remarks" maxlength="200" placeholder="Optional status remark"></label>
+    </div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Update Status</button></div>
+  </form>
+</div>
+
+<div class="two-column" style="margin-top:16px">
+  <div class="panel">
+    <h2>Standard &amp; Additional Jobs</h2>
+    <ul style="margin:0 0 10px 18px;font-size:12px">
+      {% for s in std_jobs if s.requested or s.completed %}
+      <li>{{ s.job_name }} — <b>{{ 'Completed' if s.completed else 'Requested' }}</b></li>
+      {% else %}
+      <li>No standard jobs checked.</li>
+      {% endfor %}
+    </ul>
+    {% if add_jobs %}
+    <strong style="font-size:12px">Other Complaints:</strong>
+    <ul style="margin:4px 0 0 18px;font-size:12px">
+      {% for a in add_jobs %}<li>{{ a.description }}{% if a.completed %} <b>(Completed)</b>{% endif %}</li>{% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+
+  <div class="panel">
+    <h2>Repair History (Last 2 Services)</h2>
+    {% if repair_history %}
+    <ul style="margin:0 0 0 18px;font-size:12px">
+      {% for rh in repair_history %}
+      <li><b>{{ rh.service_date }}</b> · {{ rh.invoice_no }} — {{ rh.summary }}</li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted">No previous service history available.</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="panel" style="margin-top:16px">
+  <div class="panel-heading"><div><h2>WhatsApp Job Card Sharing</h2><p>Share Job Card #{{ jc.job_card_number }} PDF (never includes payment UPI QR).</p></div></div>
+  <form method="post" action="{{ url_for('job_card_whatsapp_send', jc_id=jc.id) }}" class="wa-form">
+    <label>Message preview
+      <textarea name="message_text" id="jc-wa-msg" rows="8">{{ wa_message }}</textarea>
+    </label>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">
+      <button type="button" class="btn btn-outline" id="jc-manual-wa-btn">Manual Share (Prepare PDF)</button>
+      <label class="checkbox-label"><input type="checkbox" name="whatsapp_consent" value="1"><span>Customer consented</span></label>
+      <button type="submit" class="btn btn-whatsapp" {% if not wa_api_configured or not wa_digits %}disabled{% endif %}>Send Job Card PDF via Cloud API</button>
+    </div>
+    <p id="jc-manual-status" class="muted small-copy" style="margin-top:8px"></p>
+  </form>
+  {% if shares %}
+  <div style="margin-top:12px">
+    <strong style="font-size:12px">Document Sharing History</strong>
+    {% for sh in shares %}
+    <div style="font-size:12px;margin-top:4px"><span class="stock-pill">{{ sh.status }}</span> {{ sh.updated_at }} · {{ sh.recipient_phone }} {{ sh.error_message }}</div>
+    {% endfor %}
+  </div>
+  {% endif %}
+</div>
+
+<div class="panel" style="margin-top:16px">
+  <h2>Activity History</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Date &amp; Time</th><th>Previous</th><th>New</th><th>Operator</th><th>Remarks</th></tr></thead>
+      <tbody>
+        {% for act in activity %}
+        <tr><td>{{ act.changed_at }}</td><td>{{ act.previous_status or '—' }}</td><td><b>{{ act.new_status }}</b></td><td>{{ act.operator_name }}</td><td>{{ act.remarks or '—' }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+document.getElementById("jc-manual-wa-btn")?.addEventListener("click", async () => {
+  const msg = document.getElementById("jc-wa-msg")?.value || "";
+  const st = document.getElementById("jc-manual-status");
+  if (window.pywebview?.api?.prepare_manual_whatsapp) {
+    const res = await window.pywebview.api.prepare_manual_whatsapp("job_card", {{ jc.id }}, msg, false);
+    if (st) st.textContent = res.ok ? res.instruction : (res.error || "Failed");
+    return;
+  }
+  const resp = await fetch("{{ url_for('job_card_whatsapp_prepare_manual', jc_id=jc.id) }}", {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({message_text: msg}),
+  });
+  const data = await resp.json();
+  if (data.ok) {
+    window.open(data.wa_url, "_blank", "noopener,noreferrer");
+    if (st) st.textContent = data.instruction;
+  } else if (st) {
+    st.textContent = data.error || "Could not prepare Job Card PDF.";
+  }
+});
+</script>
+{% endblock %}

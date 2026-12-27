@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Job Card #{{ jc.job_card_number }} | {{ shop.shop_name }}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <style>
+    @media print { @page { size: A4 portrait; margin: 8mm; } .no-print { display: none !important; } }
+    .jc-sheet { background:#fff; max-width:210mm; margin:0 auto; padding:10mm; border:1px solid #ccc; font-size:11px; color:#111; }
+    .jc-box { border:1px solid #222; margin-bottom:6px; padding:6px 8px; }
+    .jc-slip { border-top:2px dashed #333; margin-top:10px; padding-top:8px; }
+  </style>
+</head>
+<body class="invoice-page">
+  <div class="invoice-toolbar no-print">
+    <a class="btn btn-outline" href="{{ url_for('job_card_detail', jc_id=jc.id) }}">← Back to Job Card</a>
+    <div class="invoice-toolbar-actions">
+      <a class="btn btn-outline" href="{{ url_for('job_card_pdf_download', jc_id=jc.id) }}" data-desktop-save data-kind="pdf" data-filename="JobCard_{{ jc.job_card_number }}.pdf">⬇ Download One-Page A4 PDF</a>
+      <button class="btn btn-primary" type="button" onclick="window.print()">⎙ Print Job Card</button>
+      <button class="btn btn-outline" type="button" onclick="window.print()">Print Another Copy</button>
+    </div>
+  </div>
+  <main class="jc-sheet">
+    <div class="jc-box" style="display:flex;justify-content:space-between;align-items:center">
+      <div style="display:flex;gap:10px;align-items:center">
+        <img src="{{ url_for('static', filename='images/logo_god_thumb.jpg') }}" alt="Logo" style="width:42px;height:56px;object-fit:contain;border:1px solid #333">
+        <div>
+          <strong style="font-size:15px">{{ shop.shop_name }}</strong><br>
+          <span>{{ shop.shop_address }}</span><br>
+          <span>Ph: {{ shop.primary_phone }} / {{ shop.shop_phone }}</span>
+        </div>
+      </div>
+      <div style="text-align:right">
+        <strong style="font-size:14px">QUICK SERVICE JOB CARD</strong><br>
+        <span>{{ jc.warranty_type }}</span><br>
+        <strong>Job Card No: {{ jc.job_card_number }}</strong> · Date: {{ jc.job_card_date }}
+      </div>
+    </div>
+    <div class="jc-box" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+      <div><strong>CUSTOMER:</strong> {{ jc.customer_name }} | Good Life: {{ 'Yes' if jc.good_life_holder else 'No' }}<br>Address: {{ jc.customer_address or '-' }}<br>Mobile: {{ jc.mobile_number or '-' }}</div>
+      <div><strong>MOTORCYCLE:</strong> {{ jc.vehicle_model }} ({{ jc.vehicle_colour or '-' }})<br>Reg No: <b>{{ jc.registration_no }}</b> | KM: {{ jc.km_reading or '-' }}<br>Engine: {{ jc.engine_no or '-' }} | Frame: {{ jc.frame_no or '-' }}</div>
+    </div>
+    <div class="jc-box">
+      <strong>STANDARD JOBS:</strong>
+      {% for s in std_jobs if s.requested or s.completed %}{{ s.job_name }} ({{ 'Done' if s.completed else 'Req' }}){% if not loop.last %}, {% endif %}{% else %}None selected{% endfor %}
+    </div>
+    <div class="jc-box">
+      <strong>DELIVERY &amp; SIGNATURES:</strong> {{ jc_settings.jc_damage_declaration }}
+      <div style="display:flex;justify-content:space-between;margin-top:24px">
+        <span>Team Supervisor: {{ jc.supervisor_name or '_____________' }}</span>
+        <span>Customer Signature: _______________________</span>
+      </div>
+    </div>
+    <div class="jc-slip jc-box">
+      <strong>CUSTOMER RETENTION SLIP</strong> — Job Card No: <b>{{ jc.job_card_number }}</b> | Reg No: <b>{{ jc.registration_no }}</b> | Agreed Delivery: {{ jc.expected_delivery_date or '-' }} {{ jc.expected_delivery_time or '' }} | Hours: {{ jc_settings.jc_operating_hours }} (Lunch: {{ jc_settings.jc_lunch_timing }})
+    </div>
+  </main>
+</body>
+</html>

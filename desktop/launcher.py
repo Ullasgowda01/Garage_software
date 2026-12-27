@@ -101,7 +101,12 @@ class DesktopBridge:
         """Prepare latest PDF (+ UPI QR if applicable) in exports/, copy message, open WhatsApp & Explorer."""
         try:
             import json as _json
-            endpoint = f"/services/{int(bill_id)}/whatsapp/prepare-manual" if kind == "service" else f"/sales/{int(bill_id)}/whatsapp/prepare-manual"
+            if kind == "service":
+                endpoint = f"/services/{int(bill_id)}/whatsapp/prepare-manual"
+            elif kind == "job_card":
+                endpoint = f"/job-cards/{int(bill_id)}/whatsapp/prepare-manual"
+            else:
+                endpoint = f"/sales/{int(bill_id)}/whatsapp/prepare-manual"
             payload = _json.dumps({
                 "message_text": message_text,
                 "include_balance_due": bool(include_balance_due),

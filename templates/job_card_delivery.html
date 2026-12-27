@@ -1,0 +1,30 @@
+{% extends 'base.html' %}{% block title %}Delivery Management · Job Card #{{ jc.job_card_number }}{% endblock %}{% block breadcrumb %}<a href="{{ url_for('job_card_detail', jc_id=jc.id) }}">Job Card #{{ jc.job_card_number }}</a> › Delivery{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">VEHICLE HANDOVER</p>
+    <h1>Delivery Management · Job Card #{{ jc.job_card_number }}</h1>
+    <p class="muted">{{ jc.customer_name }} · {{ jc.registration_no }} ({{ jc.vehicle_model }}). Marking Delivered requires explicit handover confirmation.</p>
+  </div>
+  <a class="btn btn-outline" href="{{ url_for('job_card_detail', jc_id=jc.id) }}">← Back to Job Card</a>
+</div>
+
+<form method="post" class="panel form-panel">
+  <div class="notice-box" style="margin-bottom:14px">
+    <b>Customer Acknowledgment Wording</b>
+    <p>{{ jc_settings.jc_delivery_acknowledgment }}</p>
+  </div>
+  <div class="form-grid two">
+    <label>Actual Delivery Date <input type="date" name="actual_delivery_date" value="{{ delivery.actual_delivery_date if delivery else today }}" required></label>
+    <label>Actual Delivery Time <input name="actual_delivery_time" value="{{ delivery.actual_delivery_time if delivery else default_time }}" maxlength="20"></label>
+    <label>Team Supervisor Name <input name="supervisor_name" value="{{ delivery.supervisor_name if delivery else jc.supervisor_name }}" maxlength="60"></label>
+    <label>Delivery Feedback <input name="delivery_feedback" value="{{ delivery.delivery_feedback if delivery else '' }}" maxlength="300" placeholder="Customer feedback / remarks"></label>
+    <label class="checkbox-label span-2"><input type="checkbox" name="customer_acknowledged" value="1" {% if delivery and delivery.customer_acknowledged %}checked{% endif %}><span>Customer confirmed receipt of serviced motorcycle and replaced parts (if any)</span></label>
+    <label class="checkbox-label span-2"><input type="checkbox" name="mark_delivered" value="1" {% if jc.status == 'Delivered' %}checked{% endif %}><span>Explicitly mark Job Card status as <b>Delivered</b></span></label>
+  </div>
+  <div class="form-actions">
+    <a class="btn btn-outline" href="{{ url_for('job_card_detail', jc_id=jc.id) }}">Cancel</a>
+    <button class="btn btn-primary" type="submit">Save Delivery Details</button>
+  </div>
+</form>
+{% endblock %}

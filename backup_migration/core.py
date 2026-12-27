@@ -23,6 +23,7 @@ REQUIRED_TABLES = {
 TRACKED_COUNT_TABLES = (
     "customers", "parts", "purchases", "sales", "services",
     "stock_movements", "invoice_revisions", "whatsapp_deliveries", "upi_qr_profiles",
+    "vehicles", "job_cards", "job_card_activity_history", "job_card_delivery", "job_card_document_sharing",
 )
 SENSITIVE_SETTING_KEYS = ("owner_pin_hash", "owner_recovery_hash", "whatsapp_webhook_sync_token")
 
@@ -245,6 +246,17 @@ def create_structured_backup(
                     shutil.copy2(qr_file, dest_qr)
                     checksums[f"upi_qr_images/{qr_file.name}"] = _sha256_file(dest_qr)
 
+        jc_root = data_layout.get("job_cards_dir")
+        if jc_root and Path(jc_root).is_dir():
+            staged_jc_dir = tmp / "job_cards"
+            staged_jc_dir.mkdir(parents=True, exist_ok=True)
+            for jc_pdf in sorted(Path(jc_root).rglob("*.pdf")):
+                rel = jc_pdf.relative_to(Path(jc_root))
+                dest_jc = staged_jc_dir / rel
+                dest_jc.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(jc_pdf, dest_jc)
+                checksums[f"job_cards/{rel.as_posix()}"] = _sha256_file(dest_jc)
+
         manifest = {
             "app_name": APP_NAME,
             "app_version": APP_VERSION,
@@ -371,6 +383,16 @@ def restore_structured_backup(
             for qr_file in extracted_qr.iterdir():
                 if qr_file.is_file():
                     shutil.copy2(qr_file, qr_dest / qr_file.name)
+
+        extracted_jc = tmp / "job_cards"
+        if extracted_jc.is_dir() and data_layout.get("job_cards_dir"):
+            jc_dest = Path(data_layout["job_cards_dir"])
+            jc_dest.mkdir(parents=True, exist_ok=True)
+            for jc_pdf in extracted_jc.rglob("*.pdf"):
+                rel = jc_pdf.relative_to(extracted_jc)
+                out_jc = jc_dest / rel
+                out_jc.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(jc_pdf, out_jc)
 
     restored_counts = _db_record_counts(db_path)
     if restored_counts != verification["record_counts"]:

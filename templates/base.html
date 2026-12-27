@@ -34,6 +34,8 @@
           href="{{ url_for('sales_list') }}"><span>▤</span> Sales Billing</a>
         <a class="nav-link {% if request.endpoint in ['service_new','services_list','service_invoice'] %}active{% endif %}"
           href="{{ url_for('services_list') }}"><span>⚙</span> Service Billing</a>
+        <a class="nav-link {% if request.endpoint and request.endpoint.startswith('job_card') %}active{% endif %}"
+          href="{{ url_for('job_card_dashboard') }}"><span>☰</span> Job Card Management</a>
         <a class="nav-link {% if request.endpoint in ['customers_list','customer_detail'] %}active{% endif %}"
           href="{{ url_for('customers_list') }}"><span>♙</span> Customers</a>
         <div class="nav-label">TYRE MANAGEMENT</div>

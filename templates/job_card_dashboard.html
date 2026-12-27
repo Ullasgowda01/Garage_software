@@ -1,0 +1,61 @@
+{% extends 'base.html' %}{% block title %}Job Card Dashboard{% endblock %}{% block breadcrumb %}Workshop › Job Card Management{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">QUICK SERVICE JOB CARDS</p>
+    <h1>Job Card Dashboard</h1>
+    <p class="muted">Track motorcycle reception, inspection, repair progress, and delivery readiness.</p>
+  </div>
+  <div class="heading-actions">
+    <a class="btn btn-outline" href="{{ url_for('job_cards_list', bucket='pending') }}">View Pending Jobs</a>
+    <a class="btn btn-outline" href="{{ url_for('job_cards_list', status='Ready for Delivery') }}">Ready for Delivery</a>
+    <a class="btn btn-primary" href="{{ url_for('job_card_new') }}">＋ Create New Job Card</a>
+  </div>
+</div>
+
+<form class="search-toolbar" method="get" action="{{ url_for('job_cards_list') }}">
+  <div class="search-box"><span>⌕</span><input name="q" maxlength="100" placeholder="Search Job Card #, customer, mobile, vehicle no, model..."></div>
+  <button class="btn btn-outline" type="submit">Search Job Card</button>
+</form>
+
+<div class="stats-grid">
+  <article class="stat-card"><div class="stat-icon blue">◷</div><div class="stat-label">Vehicles received today</div><div class="stat-value">{{ counts.received_today }}</div><div class="stat-foot">{{ today }}</div></article>
+  <article class="stat-card"><div class="stat-icon amber">☰</div><div class="stat-label">Open Job Cards</div><div class="stat-value">{{ counts.open_total }}</div><div class="stat-foot">Active in workshop</div></article>
+  <article class="stat-card"><div class="stat-icon purple">⌕</div><div class="stat-label">Under inspection</div><div class="stat-value">{{ counts.under_inspection }}</div><div class="stat-foot">Awaiting approval: {{ counts.awaiting_approval }}</div></article>
+  <article class="stat-card"><div class="stat-icon green">✓</div><div class="stat-label">Ready for delivery</div><div class="stat-value">{{ counts.ready_delivery }}</div><div class="stat-foot">Delivered today: {{ counts.delivered_today }}</div></article>
+</div>
+
+<div class="stats-grid" style="margin-top:-6px">
+  <article class="stat-card"><div class="stat-label">Under repair (In Progress)</div><div class="stat-value">{{ counts.in_progress }}</div></article>
+  <article class="stat-card"><div class="stat-label">Waiting for spare parts</div><div class="stat-value">{{ counts.waiting_parts }}</div></article>
+  <article class="stat-card"><div class="stat-label">Awaiting customer approval</div><div class="stat-value">{{ counts.awaiting_approval }}</div></article>
+  <article class="stat-card"><div class="stat-label">Delivered today</div><div class="stat-value">{{ counts.delivered_today }}</div></article>
+</div>
+
+<div class="panel">
+  <div class="panel-heading"><div><h2>Recent Job Cards</h2><p>Latest motorcycle service Job Cards</p></div><a class="text-link" href="{{ url_for('job_cards_list') }}">View all Job Cards →</a></div>
+  {% if recent %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>JC #</th><th>Customer</th><th>Vehicle</th><th>Date Received</th><th>Mechanic</th><th>Expected Delivery</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {% for j in recent %}
+        <tr>
+          <td><b>{{ j.job_card_number }}</b></td>
+          <td>{{ j.customer_name }}<small class="cell-sub">{{ j.mobile_number or '—' }}</small></td>
+          <td><b>{{ j.registration_no }}</b><small class="cell-sub">{{ j.vehicle_model }}</small></td>
+          <td>{{ j.job_card_date }}</td>
+          <td>{{ j.mechanic_name or '—' }}</td>
+          <td>{{ j.expected_delivery_date or '—' }}</td>
+          <td><span class="stock-pill {{ 'good' if j.status in ['Ready for Delivery','Delivered'] else 'low' }}">{{ j.status }}</span></td>
+          <td><a class="table-action" href="{{ url_for('job_card_detail', jc_id=j.id) }}">Open</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state"><span>☰</span><b>No Job Cards yet</b><small>Create your first digital Job Card to replace paper forms.</small><a class="btn btn-primary" href="{{ url_for('job_card_new') }}">Create New Job Card</a></div>
+  {% endif %}
+</div>
+{% endblock %}

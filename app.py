@@ -21,6 +21,7 @@ from flask import (
 
 from desktop.paths import ensure_data_layout, get_resource_root
 from invoice_pdf import generate_invoice_pdf, invoice_pdf_filename
+from job_card_pdf import generate_job_card_pdf
 from owner_auth import generate_recovery_code, hash_pin, verify_pin, verify_recovery_code
 from revision_formatter import format_revision_for_display, values_equal
 from secrets_store import clear_all_whatsapp_secrets, get_keyring_status, get_secret, set_secret
@@ -53,6 +54,7 @@ PDF_DIR = DATA_LAYOUT["invoices_dir"]
 EXPORTS_DIR = DATA_LAYOUT["exports_dir"]
 LOGS_DIR = DATA_LAYOUT["logs_dir"]
 UPI_QR_DIR = DATA_LAYOUT["upi_qr_dir"]
+JOB_CARDS_DIR = DATA_LAYOUT["job_cards_dir"]
 DB_PATH = DATA_LAYOUT["db_path"]
 
 app = Flask(
@@ -271,6 +273,145 @@ CREATE TABLE IF NOT EXISTS upi_qr_category_defaults (
     category TEXT PRIMARY KEY,
     qr_profile_id INTEGER NOT NULL REFERENCES upi_qr_profiles(id)
 );
+CREATE TABLE IF NOT EXISTS vehicles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER REFERENCES customers(id),
+    registration_no TEXT NOT NULL UNIQUE,
+    model TEXT NOT NULL DEFAULT '',
+    colour TEXT NOT NULL DEFAULT '',
+    key_no TEXT NOT NULL DEFAULT '',
+    engine_no TEXT NOT NULL DEFAULT '',
+    frame_no TEXT NOT NULL DEFAULT '',
+    date_of_sale TEXT NOT NULL DEFAULT '',
+    history_card_no TEXT NOT NULL DEFAULT '',
+    last_km TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vehicles_reg ON vehicles(registration_no);
+CREATE TABLE IF NOT EXISTS job_card_sequence (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    last_number INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS job_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_card_number INTEGER NOT NULL UNIQUE,
+    job_card_date TEXT NOT NULL,
+    time_in TEXT NOT NULL DEFAULT '',
+    warranty_type TEXT NOT NULL DEFAULT 'Post Warranty' CHECK(warranty_type IN ('Warranty','Post Warranty')),
+    customer_id INTEGER REFERENCES customers(id),
+    vehicle_id INTEGER REFERENCES vehicles(id),
+    customer_name TEXT NOT NULL,
+    good_life_holder INTEGER NOT NULL DEFAULT 0,
+    customer_address TEXT NOT NULL DEFAULT '',
+    office_phone TEXT NOT NULL DEFAULT '',
+    residential_phone TEXT NOT NULL DEFAULT '',
+    mobile_number TEXT NOT NULL DEFAULT '',
+    email_address TEXT NOT NULL DEFAULT '',
+    vehicle_model TEXT NOT NULL DEFAULT '',
+    vehicle_colour TEXT NOT NULL DEFAULT '',
+    key_number TEXT NOT NULL DEFAULT '',
+    registration_no TEXT NOT NULL DEFAULT '',
+    km_reading TEXT NOT NULL DEFAULT '',
+    engine_no TEXT NOT NULL DEFAULT '',
+    frame_no TEXT NOT NULL DEFAULT '',
+    date_of_sale TEXT NOT NULL DEFAULT '',
+    history_card_no TEXT NOT NULL DEFAULT '',
+    oil_change_required INTEGER NOT NULL DEFAULT 0,
+    oil_type TEXT NOT NULL DEFAULT '',
+    oil_brand TEXT NOT NULL DEFAULT 'Hero Genuine Oil 4T Plus',
+    oil_grade TEXT NOT NULL DEFAULT '',
+    oil_qty TEXT NOT NULL DEFAULT '',
+    oil_part_id INTEGER REFERENCES parts(id),
+    oil_notes TEXT NOT NULL DEFAULT '',
+    supervisor_comments TEXT NOT NULL DEFAULT '',
+    fuel_level TEXT NOT NULL DEFAULT '1/2',
+    dents_notes TEXT NOT NULL DEFAULT '',
+    scratches_notes TEXT NOT NULL DEFAULT '',
+    other_observations TEXT NOT NULL DEFAULT '',
+    accessories_json TEXT NOT NULL DEFAULT '[]',
+    expected_delivery_date TEXT NOT NULL DEFAULT '',
+    expected_delivery_time TEXT NOT NULL DEFAULT '',
+    mechanic_name TEXT NOT NULL DEFAULT '',
+    supervisor_name TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Received',
+    linked_service_id INTEGER REFERENCES services(id),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_job_cards_num ON job_cards(job_card_number);
+CREATE INDEX IF NOT EXISTS idx_job_cards_status ON job_cards(status);
+CREATE INDEX IF NOT EXISTS idx_job_cards_reg ON job_cards(registration_no);
+CREATE INDEX IF NOT EXISTS idx_job_cards_date ON job_cards(job_card_date);
+CREATE TABLE IF NOT EXISTS job_card_standard_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_card_id INTEGER NOT NULL REFERENCES job_cards(id) ON DELETE CASCADE,
+    job_order INTEGER NOT NULL,
+    job_name TEXT NOT NULL,
+    requested INTEGER NOT NULL DEFAULT 0,
+    completed INTEGER NOT NULL DEFAULT 0,
+    not_applicable INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jc_std_jc ON job_card_standard_jobs(job_card_id);
+CREATE TABLE IF NOT EXISTS job_card_additional_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_card_id INTEGER NOT NULL REFERENCES job_cards(id) ON DELETE CASCADE,
+    description TEXT NOT NULL,
+    completed INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jc_add_jc ON job_card_additional_jobs(job_card_id);
+CREATE TABLE IF NOT EXISTS job_card_vehicle_inspections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_card_id INTEGER NOT NULL REFERENCES job_cards(id) ON DELETE CASCADE,
+    item_name TEXT NOT NULL,
+    item_value TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_jc_insp_jc ON job_card_vehicle_inspections(job_card_id);
+CREATE TABLE IF NOT EXISTS job_card_damages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_card_id INTEGER NOT NULL REFERENCES job_cards(id) ON DELETE CASCADE,
+    area_name TEXT NOT NULL,
+    has_dent INTEGER NOT NULL DEFAULT 0,
+    has_scratch INTEGER NOT NULL DEFAULT 0,
+    notes TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_jc_dmg_jc ON job_card_damages(job_card_id);
+CREATE TABLE IF NOT EXISTS job_card_delivery (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_card_id INTEGER NOT NULL UNIQUE REFERENCES job_cards(id) ON DELETE CASCADE,
+    actual_delivery_date TEXT NOT NULL DEFAULT '',
+    actual_delivery_time TEXT NOT NULL DEFAULT '',
+    delivery_feedback TEXT NOT NULL DEFAULT '',
+    supervisor_name TEXT NOT NULL DEFAULT '',
+    customer_acknowledged INTEGER NOT NULL DEFAULT 0,
+    recorded_at TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS job_card_activity_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_card_id INTEGER NOT NULL REFERENCES job_cards(id) ON DELETE CASCADE,
+    previous_status TEXT NOT NULL DEFAULT '',
+    new_status TEXT NOT NULL,
+    changed_at TEXT NOT NULL,
+    operator_name TEXT NOT NULL DEFAULT '',
+    remarks TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_jc_act_jc ON job_card_activity_history(job_card_id);
+CREATE TABLE IF NOT EXISTS job_card_document_sharing (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_card_id INTEGER NOT NULL REFERENCES job_cards(id) ON DELETE CASCADE,
+    job_card_number INTEGER NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'cloud_api',
+    recipient_phone TEXT NOT NULL DEFAULT '',
+    message_text TEXT NOT NULL DEFAULT '',
+    media_id TEXT NOT NULL DEFAULT '',
+    wa_message_id TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Ready',
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_jc_share_jc ON job_card_document_sharing(job_card_id);
 """
 
 
@@ -648,6 +789,12 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN qr_image_filename_snapshot TEXT NOT NULL DEFAULT ''")
             if "qr_selected_at" not in p_cols:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN qr_selected_at TEXT NOT NULL DEFAULT ''")
+        svc_cols = {row["name"] for row in conn.execute("PRAGMA table_info(services)").fetchall()}
+        if "job_card_id" not in svc_cols:
+            conn.execute("ALTER TABLE services ADD COLUMN job_card_id INTEGER REFERENCES job_cards(id)")
+        max_jc_num = int(conn.execute("SELECT COALESCE(MAX(job_card_number), 0) FROM job_cards").fetchone()[0])
+        conn.execute("INSERT OR IGNORE INTO job_card_sequence(id, last_number) VALUES(1, ?)", (max_jc_num,))
+        conn.execute("UPDATE job_card_sequence SET last_number = MAX(last_number, ?) WHERE id = 1", (max_jc_num,))
         for line_tbl in ("sale_items", "service_items"):
             l_cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({line_tbl})").fetchall()}
             if "discount_alloc" not in l_cols:
@@ -698,6 +845,13 @@ def init_db() -> None:
             "gstin": "",
             "shop_state": "Karnataka",
             "gst_price_basis": "exclusive",
+            "jc_damage_declaration": "Swarna Gowri Auto World will not be responsible for any damage to the motorcycle during repair, testing and storage.",
+            "jc_delivery_acknowledgment": "I have received the motorcycle duly serviced / repaired to my entire satisfaction and replaced parts if any, are returned to me.",
+            "jc_operating_hours": "8:30 AM - 6:30 PM",
+            "jc_lunch_timing": "1:30 PM - 2:30 PM",
+            "jc_oil_brands": "Hero Genuine Oil 4T Plus, Castrol Power1, Motul 3000, Gulf Pride",
+            "jc_mechanics_list": "Ravi, Kiran, Mahesh",
+            "jc_supervisors_list": "Suprith MS",
             "setup_completed": "1" if has_existing_data else "0",
             "owner_pin_hash": "",
             "owner_recovery_hash": "",
@@ -2486,14 +2640,22 @@ def service_new():
                 service_cost = round(sum(ln["gross_amount"] for ln in tax_res["lines"] if ln["kind"] == "labour"), 2)
 
                 qr_sel = resolve_invoice_qr_selection(conn, request.form, "Service Bills", payment_mode)
+                raw_jc_id = (request.form.get("job_card_id") or "").strip()
+                linked_jc_id = int(raw_jc_id) if raw_jc_id.isdigit() else None
+                if linked_jc_id is not None:
+                    jc_row = conn.execute("SELECT id, job_card_number, linked_service_id, status FROM job_cards WHERE id=?", (linked_jc_id,)).fetchone()
+                    if not jc_row:
+                        raise ValueError("Linked Job Card no longer exists.")
+                    if jc_row["linked_service_id"]:
+                        raise ValueError(f"Job Card #{jc_row['job_card_number']} already has a linked service invoice.")
                 customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
                 cur = conn.execute(
                     "INSERT INTO services(invoice_no,job_card_no,service_date,customer_id,customer_name,customer_phone,"
                     "vehicle_no,vehicle_model,last_km,parts_cost,service_cost,discount,advance,total,payment_mode,notes,"
                     "is_gst_bill,gst_price_basis,shop_state,place_of_supply,discount_mode,discount_value,"
                     "taxable_total,cgst_total,sgst_total,igst_total,tax_total,"
-                    "qr_profile_id,qr_display_name_snapshot,qr_account_holder_snapshot,qr_upi_id_snapshot,qr_category_snapshot,qr_image_filename_snapshot,qr_selected_at,created_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "qr_profile_id,qr_display_name_snapshot,qr_account_holder_snapshot,qr_upi_id_snapshot,qr_category_snapshot,qr_image_filename_snapshot,qr_selected_at,job_card_id,created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         invoice_no, job_card_no, service_date, customer_id, customer_name, customer_phone,
                         vehicle_no, vehicle_model, last_km, parts_cost, service_cost,
@@ -2504,10 +2666,19 @@ def service_new():
                         tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
                         qr_sel["qr_profile_id"], qr_sel["qr_display_name_snapshot"], qr_sel["qr_account_holder_snapshot"],
                         qr_sel["qr_upi_id_snapshot"], qr_sel["qr_category_snapshot"], qr_sel["qr_image_filename_snapshot"], qr_sel["qr_selected_at"],
-                        now_text(),
+                        linked_jc_id, now_text(),
                     ),
                 )
                 service_id = int(cur.lastrowid)
+                if linked_jc_id is not None:
+                    conn.execute(
+                        "UPDATE job_cards SET linked_service_id=?, updated_at=? WHERE id=?",
+                        (service_id, now_text(), linked_jc_id),
+                    )
+                    conn.execute(
+                        "INSERT INTO job_card_activity_history(job_card_id,previous_status,new_status,changed_at,operator_name,remarks) VALUES(?,?,?,?,?,?)",
+                        (linked_jc_id, jc_row["status"], jc_row["status"], now_text(), "Service Billing", f"Linked Service Invoice {invoice_no}"),
+                    )
                 for ln in tax_res["lines"]:
                     if ln["kind"] == "part":
                         part = ln["part"]
@@ -2560,7 +2731,37 @@ def service_new():
             flash(str(exc), "error")
     with db_conn() as conn:
         qr_ctx = get_qr_profiles_for_billing(conn, "Service Bills")
-    return render_template("service_form.html", parts=parts, bill=None, part_items=[], labour_items=[], customer_address="", revisions=[], **qr_ctx)
+        source_jc = None
+        jc_std_jobs = []
+        jc_add_jobs = []
+        raw_jc_id = request.args.get("job_card_id", "").strip()
+        if raw_jc_id.isdigit():
+            source_jc = conn.execute("SELECT * FROM job_cards WHERE id=?", (int(raw_jc_id),)).fetchone()
+            if source_jc:
+                if source_jc["linked_service_id"]:
+                    flash(f"Job Card #{source_jc['job_card_number']} already has a linked service invoice.", "info")
+                    return redirect(url_for("service_invoice", service_id=source_jc["linked_service_id"]))
+                jc_std_jobs = conn.execute(
+                    "SELECT * FROM job_card_standard_jobs WHERE job_card_id=? ORDER BY job_order",
+                    (source_jc["id"],),
+                ).fetchall()
+                jc_add_jobs = conn.execute(
+                    "SELECT * FROM job_card_additional_jobs WHERE job_card_id=? ORDER BY id",
+                    (source_jc["id"],),
+                ).fetchall()
+    return render_template(
+        "service_form.html",
+        parts=parts,
+        bill=None,
+        part_items=[],
+        labour_items=[],
+        customer_address=source_jc["customer_address"] if source_jc else "",
+        revisions=[],
+        source_jc=source_jc,
+        jc_std_jobs=jc_std_jobs,
+        jc_add_jobs=jc_add_jobs,
+        **qr_ctx,
+    )
 
 
 @app.route("/services/<int:service_id>/edit", methods=["GET", "POST"])
@@ -3169,6 +3370,9 @@ def settings():
         "gst_registered", "gstin", "shop_state", "gst_price_basis",
         "whatsapp_auto_send", "whatsapp_include_balance_default",
         "whatsapp_template_name", "whatsapp_template_language",
+        "jc_damage_declaration", "jc_delivery_acknowledgment",
+        "jc_operating_hours", "jc_lunch_timing",
+        "jc_oil_brands", "jc_mechanics_list", "jc_supervisors_list",
     ]
     wa_config = WhatsAppCloudClient().get_config_status()
     if request.method == "POST":
@@ -3221,6 +3425,13 @@ def settings():
                 "whatsapp_include_balance_default": wa_include_balance,
                 "whatsapp_template_name": wa_template_name,
                 "whatsapp_template_language": wa_template_language,
+                "jc_damage_declaration": request.form.get("jc_damage_declaration", get_setting("jc_damage_declaration", "")).strip()[:300],
+                "jc_delivery_acknowledgment": request.form.get("jc_delivery_acknowledgment", get_setting("jc_delivery_acknowledgment", "")).strip()[:300],
+                "jc_operating_hours": request.form.get("jc_operating_hours", get_setting("jc_operating_hours", "8:30 AM - 6:30 PM")).strip()[:60],
+                "jc_lunch_timing": request.form.get("jc_lunch_timing", get_setting("jc_lunch_timing", "1:30 PM - 2:30 PM")).strip()[:60],
+                "jc_oil_brands": request.form.get("jc_oil_brands", get_setting("jc_oil_brands", "")).strip()[:300],
+                "jc_mechanics_list": request.form.get("jc_mechanics_list", get_setting("jc_mechanics_list", "")).strip()[:300],
+                "jc_supervisors_list": request.form.get("jc_supervisors_list", get_setting("jc_supervisors_list", "")).strip()[:300],
             }
             for key, value in values_to_save.items():
                 set_setting(key, value)
@@ -3986,6 +4197,776 @@ def upi_static_qr_preview():
     if not path or not path.is_file():
         abort(404)
     return send_file(path)
+
+
+# ── Job Card Management Module ────────────────────────────────────────────────
+
+STANDARD_JOB_CHECKLIST = (
+    "Engine Oil Level Check",
+    "Air Filter Cleaning",
+    "Tappet Clearance Check / Adjustment",
+    "Spark Plug Cleaning & Gap Adjustment",
+    "Carburetor Tuning",
+    "Clutch Inspection & Adjustment",
+    "Drive Chain Cleaning & Adjustment",
+    "Brake Wear Inspection & Adjustment",
+    "Battery Electrolyte Level Check / Top Up",
+    "Fuel Strainer Cleaning",
+    "Engine Oil Filter Cleaning (Alternate Service)",
+    "Electrical Check",
+    "Cables Operation Check",
+    "Nuts, Bolts & Fasteners Check",
+)
+
+RECEIPT_CONDITION_ITEMS = (
+    ("Headlight", "condition"),
+    ("Tail Light", "condition"),
+    ("Brake Light", "condition"),
+    ("Indicators", "condition"),
+    ("Pilot Light", "condition"),
+    ("Battery", "yesno"),
+    ("Tool Kit", "yesno"),
+    ("Left Rear View Mirror", "condition"),
+    ("Right Rear View Mirror", "condition"),
+    ("Existing Dents", "yesno"),
+    ("Existing Scratches", "yesno"),
+    ("Choke Cap", "yesno"),
+)
+
+CONDITION_CHOICES = ("Good", "Not Working", "Damaged", "Missing", "Not Applicable")
+YESNO_CHOICES = ("Yes", "No", "Not Applicable")
+FUEL_LEVEL_CHOICES = ("E", "1/4", "1/2", "3/4", "F")
+DAMAGE_AREAS = ("Mud Guard", "Visor", "Shield Right", "Shield Left", "Cowl", "Tank")
+JOB_CARD_STATUSES = (
+    "Received",
+    "Under Inspection",
+    "Awaiting Customer Approval",
+    "In Progress",
+    "Waiting for Parts",
+    "Ready for Delivery",
+    "Delivered",
+    "Cancelled",
+)
+
+
+def _split_csv_list(raw: str) -> list[str]:
+    return [x.strip() for x in str(raw or "").split(",") if x.strip()]
+
+
+def get_jc_settings() -> dict[str, str]:
+    keys = (
+        "jc_damage_declaration", "jc_delivery_acknowledgment",
+        "jc_operating_hours", "jc_lunch_timing",
+        "jc_oil_brands", "jc_mechanics_list", "jc_supervisors_list",
+    )
+    return {k: get_setting(k, "") for k in keys}
+
+
+def next_job_card_number(conn: sqlite3.Connection) -> int:
+    """Allocate a strictly sequential numeric Job Card number (1, 2, 3...) inside the active transaction."""
+    conn.execute("INSERT OR IGNORE INTO job_card_sequence(id, last_number) VALUES(1, 0)")
+    row = conn.execute("UPDATE job_card_sequence SET last_number = last_number + 1 WHERE id = 1 RETURNING last_number").fetchone()
+    return int(row[0])
+
+
+def find_or_create_vehicle(
+    conn: sqlite3.Connection,
+    *,
+    customer_id: int | None,
+    registration_no: str,
+    model: str,
+    colour: str = "",
+    key_no: str = "",
+    engine_no: str = "",
+    frame_no: str = "",
+    date_of_sale: str = "",
+    history_card_no: str = "",
+    last_km: str = "",
+) -> int:
+    existing = conn.execute("SELECT * FROM vehicles WHERE registration_no=?", (registration_no,)).fetchone()
+    ts = now_text()
+    if existing:
+        conn.execute(
+            "UPDATE vehicles SET customer_id=COALESCE(?, customer_id), model=CASE WHEN ?='' THEN model ELSE ? END, "
+            "colour=CASE WHEN ?='' THEN colour ELSE ? END, key_no=CASE WHEN ?='' THEN key_no ELSE ? END, "
+            "engine_no=CASE WHEN ?='' THEN engine_no ELSE ? END, frame_no=CASE WHEN ?='' THEN frame_no ELSE ? END, "
+            "date_of_sale=CASE WHEN ?='' THEN date_of_sale ELSE ? END, history_card_no=CASE WHEN ?='' THEN history_card_no ELSE ? END, "
+            "last_km=CASE WHEN ?='' THEN last_km ELSE ? END, updated_at=? WHERE id=?",
+            (
+                customer_id, model, model, colour, colour, key_no, key_no,
+                engine_no, engine_no, frame_no, frame_no, date_of_sale, date_of_sale,
+                history_card_no, history_card_no, last_km, last_km, ts, existing["id"],
+            ),
+        )
+        return int(existing["id"])
+    cur = conn.execute(
+        "INSERT INTO vehicles(customer_id,registration_no,model,colour,key_no,engine_no,frame_no,date_of_sale,history_card_no,last_km,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        (customer_id, registration_no, model, colour, key_no, engine_no, frame_no, date_of_sale, history_card_no, last_km, ts, ts),
+    )
+    return int(cur.lastrowid)
+
+
+def get_vehicle_repair_history(conn: sqlite3.Connection, registration_no: str, exclude_service_id: int | None = None) -> list[dict[str, Any]]:
+    reg = re.sub(r"[\s-]", "", str(registration_no or "").strip().upper())
+    if not reg:
+        return []
+    rows = conn.execute(
+        "SELECT s.id, s.service_date, s.invoice_no, s.job_card_no, s.job_card_id, jc.job_card_number "
+        "FROM services s LEFT JOIN job_cards jc ON jc.id=s.job_card_id "
+        "WHERE UPPER(REPLACE(REPLACE(s.vehicle_no,' ',''),'-',''))=? "
+        "AND (? IS NULL OR s.id!=?) "
+        "ORDER BY s.service_date DESC, s.id DESC LIMIT 2",
+        (reg, exclude_service_id, exclude_service_id),
+    ).fetchall()
+    history = []
+    for r in rows:
+        items = conn.execute("SELECT item_name FROM service_items WHERE service_id=? ORDER BY id LIMIT 4", (r["id"],)).fetchall()
+        summary = ", ".join(it["item_name"] for it in items) or "General service"
+        history.append({
+            "service_date": r["service_date"],
+            "invoice_no": r["invoice_no"],
+            "jc_num": r["job_card_number"] or "",
+            "summary": summary,
+        })
+    return history
+
+
+def _load_job_card_bundle(conn: sqlite3.Connection, jc_id: int) -> dict[str, Any] | None:
+    jc = conn.execute("SELECT * FROM job_cards WHERE id=?", (jc_id,)).fetchone()
+    if not jc:
+        return None
+    std_jobs = conn.execute("SELECT * FROM job_card_standard_jobs WHERE job_card_id=? ORDER BY job_order", (jc_id,)).fetchall()
+    add_jobs = conn.execute("SELECT * FROM job_card_additional_jobs WHERE job_card_id=? ORDER BY id", (jc_id,)).fetchall()
+    inspections = conn.execute("SELECT * FROM job_card_vehicle_inspections WHERE job_card_id=? ORDER BY id", (jc_id,)).fetchall()
+    damages = conn.execute("SELECT * FROM job_card_damages WHERE job_card_id=? ORDER BY id", (jc_id,)).fetchall()
+    delivery = conn.execute("SELECT * FROM job_card_delivery WHERE job_card_id=?", (jc_id,)).fetchone()
+    activity = conn.execute("SELECT * FROM job_card_activity_history WHERE job_card_id=? ORDER BY id DESC", (jc_id,)).fetchall()
+    shares = conn.execute("SELECT * FROM job_card_document_sharing WHERE job_card_id=? ORDER BY id DESC", (jc_id,)).fetchall()
+    linked_service = None
+    if jc["linked_service_id"]:
+        linked_service = conn.execute("SELECT * FROM services WHERE id=?", (jc["linked_service_id"],)).fetchone()
+    history = get_vehicle_repair_history(conn, jc["registration_no"], exclude_service_id=jc["linked_service_id"])
+    return {
+        "jc": jc,
+        "std_jobs": std_jobs,
+        "add_jobs": add_jobs,
+        "inspections": inspections,
+        "damages": damages,
+        "delivery": delivery,
+        "activity": activity,
+        "shares": shares,
+        "linked_service": linked_service,
+        "repair_history": history,
+    }
+
+
+def _ensure_job_card_pdf_for_bundle(bundle: dict[str, Any]) -> Path:
+    return generate_job_card_pdf(
+        bundle["jc"],
+        bundle["std_jobs"],
+        bundle["add_jobs"],
+        bundle["inspections"],
+        bundle["damages"],
+        bundle["repair_history"],
+        bundle["delivery"],
+        get_shop_dict(),
+        get_jc_settings(),
+        JOB_CARDS_DIR,
+    )
+
+
+def _save_job_card_children(conn: sqlite3.Connection, jc_id: int, form: Any) -> None:
+    conn.execute("DELETE FROM job_card_standard_jobs WHERE job_card_id=?", (jc_id,))
+    for idx, jname in enumerate(STANDARD_JOB_CHECKLIST, start=1):
+        req = 1 if form.get(f"std_req_{idx}") == "1" else 0
+        comp = 1 if form.get(f"std_comp_{idx}") == "1" else 0
+        na = 1 if form.get(f"std_na_{idx}") == "1" else 0
+        if na:
+            req = 0
+            comp = 0
+        conn.execute(
+            "INSERT INTO job_card_standard_jobs(job_card_id,job_order,job_name,requested,completed,not_applicable) VALUES(?,?,?,?,?,?)",
+            (jc_id, idx, jname, req, comp, na),
+        )
+
+    conn.execute("DELETE FROM job_card_additional_jobs WHERE job_card_id=?", (jc_id,))
+    add_descs = form.getlist("additional_job_desc")
+    for idx, desc in enumerate(add_descs):
+        clean_desc = str(desc or "").strip()[:200]
+        if clean_desc:
+            comp = 1 if form.get(f"additional_job_comp_{idx}") == "1" else 0
+            conn.execute(
+                "INSERT INTO job_card_additional_jobs(job_card_id,description,completed) VALUES(?,?,?)",
+                (jc_id, clean_desc, comp),
+            )
+
+    conn.execute("DELETE FROM job_card_vehicle_inspections WHERE job_card_id=?", (jc_id,))
+    for item_name, kind_type in RECEIPT_CONDITION_ITEMS:
+        key = re.sub(r"[^a-z0-9]+", "_", item_name.lower()).strip("_")
+        default_val = "Yes" if kind_type == "yesno" else "Good"
+        val = str(form.get(f"insp_{key}", default_val) or default_val).strip()[:40]
+        allowed = YESNO_CHOICES if kind_type == "yesno" else CONDITION_CHOICES
+        if val not in allowed:
+            val = default_val
+        conn.execute(
+            "INSERT INTO job_card_vehicle_inspections(job_card_id,item_name,item_value,notes) VALUES(?,?,?,?)",
+            (jc_id, item_name, val, ""),
+        )
+
+    conn.execute("DELETE FROM job_card_damages WHERE job_card_id=?", (jc_id,))
+    for area in DAMAGE_AREAS:
+        key = re.sub(r"[^a-z0-9]+", "_", area.lower()).strip("_")
+        dent = 1 if form.get(f"dmg_dent_{key}") == "1" else 0
+        scratch = 1 if form.get(f"dmg_scratch_{key}") == "1" else 0
+        note = str(form.get(f"dmg_note_{key}", "") or "").strip()[:120]
+        conn.execute(
+            "INSERT INTO job_card_damages(job_card_id,area_name,has_dent,has_scratch,notes) VALUES(?,?,?,?,?)",
+            (jc_id, area, dent, scratch, note),
+        )
+
+
+def _validate_job_card_header(form: Any) -> dict[str, Any]:
+    customer_name = validate_person_name(form.get("customer_name", ""), "Customer name", required=True)
+    mobile_number = validate_mobile(form.get("mobile_number", ""), "Mobile number")
+    office_phone = re.sub(r"[^\d+\- ]", "", str(form.get("office_phone", "") or "").strip())[:20]
+    residential_phone = re.sub(r"[^\d+\- ]", "", str(form.get("residential_phone", "") or "").strip())[:20]
+    email_address = str(form.get("email_address", "") or "").strip()[:120]
+    if email_address and "@" not in email_address:
+        raise ValueError("Enter a valid email address.")
+    customer_address = str(form.get("customer_address", "") or "").strip()[:200]
+    good_life_holder = 1 if form.get("good_life_holder") == "1" else 0
+
+    warranty_type = str(form.get("warranty_type", "Post Warranty") or "Post Warranty").strip()
+    if warranty_type not in ("Warranty", "Post Warranty"):
+        raise ValueError("Select either Warranty or Post Warranty.")
+    job_card_date = validate_iso_date(form.get("job_card_date", ""), "Job Card date", default_today=True)
+    time_in = str(form.get("time_in", "") or datetime.now().strftime("%I:%M %p")).strip()[:20]
+
+    registration_no = validate_vehicle_number(form.get("registration_no", ""), required=True)
+    vehicle_model = validate_label(form.get("vehicle_model", ""), "Motorcycle model", required=True, max_length=60)
+    vehicle_colour = str(form.get("vehicle_colour", "") or "").strip()[:30]
+    key_number = str(form.get("key_number", "") or "").strip()[:30]
+    km_reading = validate_kilometres(form.get("km_reading", ""))
+    engine_no = re.sub(r"[^A-Za-z0-9\-]", "", str(form.get("engine_no", "") or "").strip().upper())[:40]
+    frame_no = re.sub(r"[^A-Za-z0-9\-]", "", str(form.get("frame_no", "") or "").strip().upper())[:40]
+    raw_dos = str(form.get("date_of_sale", "") or "").strip()
+    date_of_sale = validate_iso_date(raw_dos, "Date of sale") if raw_dos else ""
+    history_card_no = str(form.get("history_card_no", "") or "").strip()[:40]
+
+    oil_change_required = 1 if form.get("oil_change_required") == "1" else 0
+    oil_type = str(form.get("oil_type", "") or "").strip()[:40]
+    oil_brand = str(form.get("oil_brand", "Hero Genuine Oil 4T Plus") or "").strip()[:80]
+    oil_grade = str(form.get("oil_grade", "") or "").strip()[:30]
+    oil_qty = str(form.get("oil_qty", "") or "").strip()[:20]
+    raw_oil_pid = str(form.get("oil_part_id", "") or "").strip()
+    oil_part_id = int(raw_oil_pid) if raw_oil_pid.isdigit() else None
+    oil_notes = str(form.get("oil_notes", "") or "").strip()[:200]
+
+    supervisor_comments = str(form.get("supervisor_comments", "") or "").strip()[:400]
+    fuel_level = str(form.get("fuel_level", "1/2") or "1/2").strip()
+    if fuel_level not in FUEL_LEVEL_CHOICES:
+        fuel_level = "1/2"
+    dents_notes = str(form.get("dents_notes", "") or "").strip()[:200]
+    scratches_notes = str(form.get("scratches_notes", "") or "").strip()[:200]
+    other_observations = str(form.get("other_observations", "") or "").strip()[:200]
+
+    accessories = [x.strip()[:50] for x in form.getlist("accessories") if x.strip()]
+    extra_acc = str(form.get("accessories_other", "") or "").strip()
+    if extra_acc:
+        for tok in extra_acc.split(","):
+            if tok.strip():
+                accessories.append(tok.strip()[:50])
+
+    raw_exp_date = str(form.get("expected_delivery_date", "") or "").strip()
+    expected_delivery_date = validate_iso_date(raw_exp_date, "Expected delivery date") if raw_exp_date else ""
+    expected_delivery_time = str(form.get("expected_delivery_time", "") or "").strip()[:20]
+    mechanic_name = str(form.get("mechanic_name", "") or "").strip()[:60]
+    supervisor_name = str(form.get("supervisor_name", "") or "").strip()[:60]
+
+    return {
+        "job_card_date": job_card_date,
+        "time_in": time_in,
+        "warranty_type": warranty_type,
+        "customer_name": customer_name,
+        "good_life_holder": good_life_holder,
+        "customer_address": customer_address,
+        "office_phone": office_phone,
+        "residential_phone": residential_phone,
+        "mobile_number": mobile_number,
+        "email_address": email_address,
+        "vehicle_model": vehicle_model,
+        "vehicle_colour": vehicle_colour,
+        "key_number": key_number,
+        "registration_no": registration_no,
+        "km_reading": km_reading,
+        "engine_no": engine_no,
+        "frame_no": frame_no,
+        "date_of_sale": date_of_sale,
+        "history_card_no": history_card_no,
+        "oil_change_required": oil_change_required,
+        "oil_type": oil_type,
+        "oil_brand": oil_brand,
+        "oil_grade": oil_grade,
+        "oil_qty": oil_qty,
+        "oil_part_id": oil_part_id,
+        "oil_notes": oil_notes,
+        "supervisor_comments": supervisor_comments,
+        "fuel_level": fuel_level,
+        "dents_notes": dents_notes,
+        "scratches_notes": scratches_notes,
+        "other_observations": other_observations,
+        "accessories_json": json.dumps(accessories),
+        "expected_delivery_date": expected_delivery_date,
+        "expected_delivery_time": expected_delivery_time,
+        "mechanic_name": mechanic_name,
+        "supervisor_name": supervisor_name,
+    }
+
+
+@app.get("/api/job-cards/lookup")
+def job_card_lookup_api():
+    q = request.args.get("q", "").strip()
+    if not q:
+        return jsonify({"matches": []})
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT v.id AS vehicle_id, v.registration_no, v.model, v.colour, v.key_no, v.engine_no, v.frame_no, v.date_of_sale, v.history_card_no, v.last_km, "
+            "c.id AS customer_id, c.name AS customer_name, c.phone AS mobile_number, c.address AS customer_address "
+            "FROM vehicles v LEFT JOIN customers c ON c.id=v.customer_id "
+            "WHERE v.registration_no LIKE ? OR c.name LIKE ? OR c.phone LIKE ? "
+            "ORDER BY v.updated_at DESC LIMIT 10",
+            (f"%{q}%", f"%{q}%", f"%{q}%"),
+        ).fetchall()
+        matches = [dict(r) for r in rows]
+        if not matches:
+            custs = conn.execute(
+                "SELECT id AS customer_id, name AS customer_name, phone AS mobile_number, address AS customer_address FROM customers WHERE name LIKE ? OR phone LIKE ? ORDER BY id DESC LIMIT 10",
+                (f"%{q}%", f"%{q}%"),
+            ).fetchall()
+            matches = [dict(c) for c in custs]
+    return jsonify({"matches": matches})
+
+
+@app.get("/job-cards/dashboard")
+def job_card_dashboard():
+    today_str = date.today().isoformat()
+    with db_conn() as conn:
+        counts = {
+            "received_today": conn.execute("SELECT COUNT(*) FROM job_cards WHERE job_card_date=?", (today_str,)).fetchone()[0],
+            "open_total": conn.execute("SELECT COUNT(*) FROM job_cards WHERE status NOT IN ('Delivered','Cancelled')").fetchone()[0],
+            "under_inspection": conn.execute("SELECT COUNT(*) FROM job_cards WHERE status='Under Inspection'").fetchone()[0],
+            "awaiting_approval": conn.execute("SELECT COUNT(*) FROM job_cards WHERE status='Awaiting Customer Approval'").fetchone()[0],
+            "in_progress": conn.execute("SELECT COUNT(*) FROM job_cards WHERE status='In Progress'").fetchone()[0],
+            "waiting_parts": conn.execute("SELECT COUNT(*) FROM job_cards WHERE status='Waiting for Parts'").fetchone()[0],
+            "ready_delivery": conn.execute("SELECT COUNT(*) FROM job_cards WHERE status='Ready for Delivery'").fetchone()[0],
+            "delivered_today": conn.execute("SELECT COUNT(*) FROM job_card_delivery WHERE actual_delivery_date=?", (today_str,)).fetchone()[0],
+        }
+        recent = conn.execute("SELECT * FROM job_cards ORDER BY job_card_number DESC LIMIT 15").fetchall()
+    return render_template("job_card_dashboard.html", counts=counts, recent=recent)
+
+
+@app.get("/job-cards")
+def job_cards_list():
+    q = request.args.get("q", "").strip()
+    status = request.args.get("status", "").strip()
+    mechanic = request.args.get("mechanic", "").strip()
+    bucket = request.args.get("bucket", "").strip()
+    date_from = request.args.get("from", "").strip()
+    date_to = request.args.get("to", "").strip()
+
+    sql = "SELECT jc.*, s.invoice_no AS linked_invoice_no FROM job_cards jc LEFT JOIN services s ON s.id=jc.linked_service_id WHERE 1=1"
+    params: list[Any] = []
+    if q:
+        if q.isdigit():
+            sql += " AND (jc.job_card_number=? OR jc.mobile_number LIKE ? OR jc.registration_no LIKE ?)"
+            params.extend([int(q), f"%{q}%", f"%{q}%"])
+        else:
+            sql += " AND (jc.customer_name LIKE ? OR jc.mobile_number LIKE ? OR jc.registration_no LIKE ? OR jc.vehicle_model LIKE ? OR jc.mechanic_name LIKE ?)"
+            params.extend([f"%{q}%"] * 5)
+    if status and status in JOB_CARD_STATUSES:
+        sql += " AND jc.status=?"
+        params.append(status)
+    if mechanic:
+        sql += " AND jc.mechanic_name=?"
+        params.append(mechanic)
+    if bucket == "pending":
+        sql += " AND jc.status NOT IN ('Delivered','Cancelled')"
+    elif bucket == "delivered":
+        sql += " AND jc.status='Delivered'"
+    if date_from:
+        sql += " AND jc.job_card_date>=?"
+        params.append(date_from)
+    if date_to:
+        sql += " AND jc.job_card_date<=?"
+        params.append(date_to)
+    sql += " ORDER BY jc.job_card_number DESC LIMIT 200"
+
+    with db_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return render_template(
+        "job_cards.html",
+        job_cards=rows,
+        q=q,
+        status=status,
+        mechanic=mechanic,
+        bucket=bucket,
+        date_from=date_from,
+        date_to=date_to,
+        statuses=JOB_CARD_STATUSES,
+        mechanics=_split_csv_list(get_setting("jc_mechanics_list", "")),
+    )
+
+
+def _job_card_form_context(conn: sqlite3.Connection, jc_bundle: dict[str, Any] | None = None) -> dict[str, Any]:
+    parts = conn.execute("SELECT id, part_no, name, brand, qty, unit FROM parts ORDER BY name").fetchall()
+    return {
+        "bundle": jc_bundle,
+        "standard_jobs_list": STANDARD_JOB_CHECKLIST,
+        "receipt_items": RECEIPT_CONDITION_ITEMS,
+        "condition_choices": CONDITION_CHOICES,
+        "yesno_choices": YESNO_CHOICES,
+        "fuel_choices": FUEL_LEVEL_CHOICES,
+        "damage_areas": DAMAGE_AREAS,
+        "oil_brands": _split_csv_list(get_setting("jc_oil_brands", "")),
+        "mechanics": _split_csv_list(get_setting("jc_mechanics_list", "")),
+        "supervisors": _split_csv_list(get_setting("jc_supervisors_list", "")),
+        "oil_parts": parts,
+        "default_time_in": datetime.now().strftime("%I:%M %p"),
+        "jc_settings": get_jc_settings(),
+    }
+
+
+@app.route("/job-cards/new", methods=["GET", "POST"])
+def job_card_new():
+    if request.method == "POST":
+        try:
+            clean = _validate_job_card_header(request.form)
+            ts = now_text()
+            with db_conn() as conn:
+                jc_num = next_job_card_number(conn)
+                cust_id = find_or_create_customer(clean["customer_name"], clean["mobile_number"], clean["customer_address"], conn)
+                veh_id = find_or_create_vehicle(
+                    conn,
+                    customer_id=cust_id,
+                    registration_no=clean["registration_no"],
+                    model=clean["vehicle_model"],
+                    colour=clean["vehicle_colour"],
+                    key_no=clean["key_number"],
+                    engine_no=clean["engine_no"],
+                    frame_no=clean["frame_no"],
+                    date_of_sale=clean["date_of_sale"],
+                    history_card_no=clean["history_card_no"],
+                    last_km=clean["km_reading"],
+                )
+                cur = conn.execute(
+                    "INSERT INTO job_cards(job_card_number,job_card_date,time_in,warranty_type,customer_id,vehicle_id,"
+                    "customer_name,good_life_holder,customer_address,office_phone,residential_phone,mobile_number,email_address,"
+                    "vehicle_model,vehicle_colour,key_number,registration_no,km_reading,engine_no,frame_no,date_of_sale,history_card_no,"
+                    "oil_change_required,oil_type,oil_brand,oil_grade,oil_qty,oil_part_id,oil_notes,supervisor_comments,"
+                    "fuel_level,dents_notes,scratches_notes,other_observations,accessories_json,"
+                    "expected_delivery_date,expected_delivery_time,mechanic_name,supervisor_name,status,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        jc_num, clean["job_card_date"], clean["time_in"], clean["warranty_type"], cust_id, veh_id,
+                        clean["customer_name"], clean["good_life_holder"], clean["customer_address"], clean["office_phone"],
+                        clean["residential_phone"], clean["mobile_number"], clean["email_address"],
+                        clean["vehicle_model"], clean["vehicle_colour"], clean["key_number"], clean["registration_no"],
+                        clean["km_reading"], clean["engine_no"], clean["frame_no"], clean["date_of_sale"], clean["history_card_no"],
+                        clean["oil_change_required"], clean["oil_type"], clean["oil_brand"], clean["oil_grade"], clean["oil_qty"],
+                        clean["oil_part_id"], clean["oil_notes"], clean["supervisor_comments"],
+                        clean["fuel_level"], clean["dents_notes"], clean["scratches_notes"], clean["other_observations"],
+                        clean["accessories_json"], clean["expected_delivery_date"], clean["expected_delivery_time"],
+                        clean["mechanic_name"], clean["supervisor_name"], "Received", ts, ts,
+                    ),
+                )
+                jc_id = int(cur.lastrowid)
+                _save_job_card_children(conn, jc_id, request.form)
+                conn.execute(
+                    "INSERT INTO job_card_activity_history(job_card_id,previous_status,new_status,changed_at,operator_name,remarks) VALUES(?,?,?,?,?,?)",
+                    (jc_id, "", "Received", ts, clean["supervisor_name"] or "Service Advisor", "Job Card created"),
+                )
+                bundle = _load_job_card_bundle(conn, jc_id)
+            if bundle:
+                _ensure_job_card_pdf_for_bundle(bundle)
+            flash(f"Job Card #{jc_num} created successfully.", "success")
+            return redirect(url_for("job_card_detail", jc_id=jc_id))
+        except (ValueError, sqlite3.Error) as exc:
+            flash(str(exc), "error")
+    with db_conn() as conn:
+        ctx = _job_card_form_context(conn)
+    return render_template("job_card_form.html", **ctx)
+
+
+@app.route("/job-cards/<int:jc_id>/edit", methods=["GET", "POST"])
+def job_card_edit(jc_id: int):
+    with db_conn() as conn:
+        bundle = _load_job_card_bundle(conn, jc_id)
+        if not bundle:
+            abort(404)
+    if request.method == "POST":
+        try:
+            clean = _validate_job_card_header(request.form)
+            ts = now_text()
+            with db_conn() as conn:
+                jc = conn.execute("SELECT * FROM job_cards WHERE id=?", (jc_id,)).fetchone()
+                if not jc:
+                    abort(404)
+                cust_id = find_or_create_customer(clean["customer_name"], clean["mobile_number"], clean["customer_address"], conn)
+                veh_id = find_or_create_vehicle(
+                    conn,
+                    customer_id=cust_id,
+                    registration_no=clean["registration_no"],
+                    model=clean["vehicle_model"],
+                    colour=clean["vehicle_colour"],
+                    key_no=clean["key_number"],
+                    engine_no=clean["engine_no"],
+                    frame_no=clean["frame_no"],
+                    date_of_sale=clean["date_of_sale"],
+                    history_card_no=clean["history_card_no"],
+                    last_km=clean["km_reading"],
+                )
+                conn.execute(
+                    "UPDATE job_cards SET job_card_date=?,time_in=?,warranty_type=?,customer_id=?,vehicle_id=?,"
+                    "customer_name=?,good_life_holder=?,customer_address=?,office_phone=?,residential_phone=?,mobile_number=?,email_address=?,"
+                    "vehicle_model=?,vehicle_colour=?,key_number=?,registration_no=?,km_reading=?,engine_no=?,frame_no=?,date_of_sale=?,history_card_no=?,"
+                    "oil_change_required=?,oil_type=?,oil_brand=?,oil_grade=?,oil_qty=?,oil_part_id=?,oil_notes=?,supervisor_comments=?,"
+                    "fuel_level=?,dents_notes=?,scratches_notes=?,other_observations=?,accessories_json=?,"
+                    "expected_delivery_date=?,expected_delivery_time=?,mechanic_name=?,supervisor_name=?,updated_at=? WHERE id=?",
+                    (
+                        clean["job_card_date"], clean["time_in"], clean["warranty_type"], cust_id, veh_id,
+                        clean["customer_name"], clean["good_life_holder"], clean["customer_address"], clean["office_phone"],
+                        clean["residential_phone"], clean["mobile_number"], clean["email_address"],
+                        clean["vehicle_model"], clean["vehicle_colour"], clean["key_number"], clean["registration_no"],
+                        clean["km_reading"], clean["engine_no"], clean["frame_no"], clean["date_of_sale"], clean["history_card_no"],
+                        clean["oil_change_required"], clean["oil_type"], clean["oil_brand"], clean["oil_grade"], clean["oil_qty"],
+                        clean["oil_part_id"], clean["oil_notes"], clean["supervisor_comments"],
+                        clean["fuel_level"], clean["dents_notes"], clean["scratches_notes"], clean["other_observations"],
+                        clean["accessories_json"], clean["expected_delivery_date"], clean["expected_delivery_time"],
+                        clean["mechanic_name"], clean["supervisor_name"], ts, jc_id,
+                    ),
+                )
+                _save_job_card_children(conn, jc_id, request.form)
+                conn.execute(
+                    "INSERT INTO job_card_activity_history(job_card_id,previous_status,new_status,changed_at,operator_name,remarks) VALUES(?,?,?,?,?,?)",
+                    (jc_id, jc["status"], jc["status"], ts, clean["supervisor_name"] or "Operator", "Job Card details updated"),
+                )
+                updated_bundle = _load_job_card_bundle(conn, jc_id)
+            if updated_bundle:
+                _ensure_job_card_pdf_for_bundle(updated_bundle)
+            flash(f"Job Card #{bundle['jc']['job_card_number']} updated.", "success")
+            return redirect(url_for("job_card_detail", jc_id=jc_id))
+        except (ValueError, sqlite3.Error) as exc:
+            flash(str(exc), "error")
+    with db_conn() as conn:
+        ctx = _job_card_form_context(conn, bundle)
+    return render_template("job_card_form.html", **ctx)
+
+
+def _build_job_card_whatsapp_message(jc: Any, shop_name: str) -> str:
+    lines = [
+        f"Hello {format_customer_name(jc['customer_name'])},",
+        "",
+        f"Your motorcycle has been received at {shop_name}.",
+        "",
+        f"Job Card Number: {jc['job_card_number']}",
+        f"Vehicle Number: {jc['registration_no']}",
+        f"Model: {jc['vehicle_model']}",
+        f"Date Received: {format_display_date(jc['job_card_date'])}",
+        f"Expected Delivery: {format_display_date(jc['expected_delivery_date']) if jc['expected_delivery_date'] else 'To be confirmed'}",
+        "",
+        "Please find your Job Card attached.",
+        "",
+        f"Thank you for choosing {shop_name}.",
+    ]
+    return "\n".join(lines)
+
+
+@app.get("/job-cards/<int:jc_id>")
+def job_card_detail(jc_id: int):
+    with db_conn() as conn:
+        bundle = _load_job_card_bundle(conn, jc_id)
+        if not bundle:
+            abort(404)
+    jc = bundle["jc"]
+    shop_name = get_setting("shop_name", "SWARNA GOWRI AUTO WORLD")
+    wa_msg = _build_job_card_whatsapp_message(jc, shop_name)
+    e164, wa_digits = normalize_indian_mobile(str(jc["mobile_number"] or ""))
+    return render_template(
+        "job_card_detail.html",
+        **bundle,
+        statuses=JOB_CARD_STATUSES,
+        jc_settings=get_jc_settings(),
+        wa_message=wa_msg,
+        wa_phone_e164=e164,
+        wa_digits=wa_digits,
+        wa_api_configured=WhatsAppCloudClient().is_configured(),
+    )
+
+
+@app.post("/job-cards/<int:jc_id>/status")
+def job_card_update_status(jc_id: int):
+    new_status = request.form.get("status", "").strip()
+    operator = str(request.form.get("operator_name", "") or "Supervisor").strip()[:60]
+    remarks = str(request.form.get("remarks", "") or "").strip()[:200]
+    if new_status not in JOB_CARD_STATUSES:
+        flash("Invalid Job Card status.", "error")
+        return redirect(url_for("job_card_detail", jc_id=jc_id))
+    with db_conn() as conn:
+        jc = conn.execute("SELECT * FROM job_cards WHERE id=?", (jc_id,)).fetchone()
+        if not jc:
+            abort(404)
+        prev = jc["status"]
+        conn.execute("UPDATE job_cards SET status=?, updated_at=? WHERE id=?", (new_status, now_text(), jc_id))
+        conn.execute(
+            "INSERT INTO job_card_activity_history(job_card_id,previous_status,new_status,changed_at,operator_name,remarks) VALUES(?,?,?,?,?,?)",
+            (jc_id, prev, new_status, now_text(), operator, remarks),
+        )
+        bundle = _load_job_card_bundle(conn, jc_id)
+    if bundle:
+        _ensure_job_card_pdf_for_bundle(bundle)
+    flash(f"Job Card status updated to {new_status}.", "success")
+    return redirect(url_for("job_card_detail", jc_id=jc_id))
+
+
+@app.route("/job-cards/<int:jc_id>/delivery", methods=["GET", "POST"])
+def job_card_delivery_page(jc_id: int):
+    with db_conn() as conn:
+        bundle = _load_job_card_bundle(conn, jc_id)
+        if not bundle:
+            abort(404)
+    if request.method == "POST":
+        try:
+            actual_date = validate_iso_date(request.form.get("actual_delivery_date", ""), "Actual delivery date", default_today=True)
+            actual_time = str(request.form.get("actual_delivery_time", "") or datetime.now().strftime("%I:%M %p")).strip()[:20]
+            feedback = str(request.form.get("delivery_feedback", "") or "").strip()[:300]
+            sup_name = str(request.form.get("supervisor_name", "") or "").strip()[:60]
+            ack = 1 if request.form.get("customer_acknowledged") == "1" else 0
+            mark_delivered = request.form.get("mark_delivered") == "1"
+            ts = now_text()
+            with db_conn() as conn:
+                jc = conn.execute("SELECT * FROM job_cards WHERE id=?", (jc_id,)).fetchone()
+                conn.execute(
+                    "INSERT INTO job_card_delivery(job_card_id,actual_delivery_date,actual_delivery_time,delivery_feedback,supervisor_name,customer_acknowledged,recorded_at) "
+                    "VALUES(?,?,?,?,?,?,?) "
+                    "ON CONFLICT(job_card_id) DO UPDATE SET actual_delivery_date=excluded.actual_delivery_date,actual_delivery_time=excluded.actual_delivery_time,"
+                    "delivery_feedback=excluded.delivery_feedback,supervisor_name=excluded.supervisor_name,customer_acknowledged=excluded.customer_acknowledged,recorded_at=excluded.recorded_at",
+                    (jc_id, actual_date, actual_time, feedback, sup_name, ack, ts),
+                )
+                if mark_delivered:
+                    prev = jc["status"]
+                    conn.execute("UPDATE job_cards SET status='Delivered', updated_at=? WHERE id=?", (ts, jc_id))
+                    conn.execute(
+                        "INSERT INTO job_card_activity_history(job_card_id,previous_status,new_status,changed_at,operator_name,remarks) VALUES(?,?,?,?,?,?)",
+                        (jc_id, prev, "Delivered", ts, sup_name or "Supervisor", "Vehicle handed over to customer"),
+                    )
+                updated_bundle = _load_job_card_bundle(conn, jc_id)
+            if updated_bundle:
+                _ensure_job_card_pdf_for_bundle(updated_bundle)
+            flash("Delivery details recorded.", "success")
+            return redirect(url_for("job_card_detail", jc_id=jc_id))
+        except (ValueError, sqlite3.Error) as exc:
+            flash(str(exc), "error")
+    return render_template("job_card_delivery.html", **bundle, jc_settings=get_jc_settings(), default_time=datetime.now().strftime("%I:%M %p"))
+
+
+@app.get("/job-cards/<int:jc_id>/print")
+def job_card_print_preview(jc_id: int):
+    with db_conn() as conn:
+        bundle = _load_job_card_bundle(conn, jc_id)
+        if not bundle:
+            abort(404)
+    return render_template("job_card_print.html", **bundle, jc_settings=get_jc_settings())
+
+
+@app.get("/job-cards/<int:jc_id>/pdf")
+def job_card_pdf_download(jc_id: int):
+    with db_conn() as conn:
+        bundle = _load_job_card_bundle(conn, jc_id)
+        if not bundle:
+            abort(404)
+    pdf_path = _ensure_job_card_pdf_for_bundle(bundle)
+    return send_file(pdf_path, as_attachment=True, download_name=pdf_path.name, mimetype="application/pdf")
+
+
+@app.post("/job-cards/<int:jc_id>/whatsapp/prepare-manual")
+def job_card_whatsapp_prepare_manual(jc_id: int):
+    data = request.get_json(silent=True) or request.form
+    custom_msg = str(data.get("message_text") or "").strip()
+    with db_conn() as conn:
+        bundle = _load_job_card_bundle(conn, jc_id)
+        if not bundle:
+            return jsonify({"ok": False, "error": "Job Card not found."}), 404
+    jc = bundle["jc"]
+    e164, wa_digits = normalize_indian_mobile(str(jc["mobile_number"] or ""))
+    if not wa_digits:
+        return jsonify({"ok": False, "error": "Customer mobile number is missing or invalid for WhatsApp."}), 400
+    pdf_path = _ensure_job_card_pdf_for_bundle(bundle)
+    outgoing_dir = EXPORTS_DIR / "Outgoing" / f"JobCard_{jc['job_card_number']}"
+    outgoing_dir.mkdir(parents=True, exist_ok=True)
+    out_pdf = outgoing_dir / pdf_path.name
+    shutil.copy2(pdf_path, out_pdf)
+    msg = sanitize_message_text(custom_msg) if custom_msg else _build_job_card_whatsapp_message(jc, get_setting("shop_name", "SWARNA GOWRI AUTO WORLD"))
+    msg_path = outgoing_dir / "message.txt"
+    msg_path.write_text(msg, encoding="utf-8")
+    wa_url = build_wa_me_url(wa_digits, msg)
+    return jsonify({
+        "ok": True,
+        "wa_url": wa_url,
+        "message": msg,
+        "outgoing_dir": str(outgoing_dir),
+        "pdf_path": str(out_pdf),
+        "pdf_filename": out_pdf.name,
+        "message_path": str(msg_path),
+        "instruction": "WhatsApp is ready. Please attach the Job Card PDF from the opened folder before sending.",
+    })
+
+
+@app.post("/job-cards/<int:jc_id>/whatsapp/send")
+def job_card_whatsapp_send(jc_id: int):
+    with db_conn() as conn:
+        bundle = _load_job_card_bundle(conn, jc_id)
+        if not bundle:
+            abort(404)
+        jc = bundle["jc"]
+        consent = request.form.get("whatsapp_consent") == "1" or get_customer_consent(conn, jc["customer_id"])
+        if request.form.get("whatsapp_consent") == "1" and jc["customer_id"]:
+            conn.execute("UPDATE customers SET whatsapp_consent=1, updated_at=? WHERE id=?", (now_text(), jc["customer_id"]))
+    client = WhatsAppCloudClient()
+    if not client.is_configured():
+        flash("WhatsApp Business Cloud API is not configured. Use Manual Share instead.", "error")
+        return redirect(url_for("job_card_detail", jc_id=jc_id))
+    if not consent:
+        flash("Please confirm customer consent before sending automated WhatsApp messages.", "error")
+        return redirect(url_for("job_card_detail", jc_id=jc_id))
+
+    pdf_path = _ensure_job_card_pdf_for_bundle(bundle)
+    msg = sanitize_message_text(request.form.get("message_text") or "") or _build_job_card_whatsapp_message(jc, get_setting("shop_name", "SWARNA GOWRI AUTO WORLD"))
+    e164, _ = normalize_indian_mobile(str(jc["mobile_number"] or ""))
+    use_tpl = request.form.get("use_template") == "1"
+    tpl_name = request.form.get("template_name", "").strip()
+    ts = now_text()
+    res = client.send_invoice_pdf(
+        to_phone=str(jc["mobile_number"] or ""),
+        pdf_path=pdf_path,
+        filename=pdf_path.name,
+        caption=msg,
+        use_template=use_tpl,
+        template_name=tpl_name,
+        language_code=get_setting("whatsapp_template_language", "en") or "en",
+        template_body_params=[format_customer_name(jc["customer_name"]), str(jc["job_card_number"]), format_display_date(jc["job_card_date"]), str(jc["registration_no"])] if use_tpl else None,
+    )
+    with db_conn() as conn:
+        conn.execute(
+            "INSERT INTO job_card_document_sharing(job_card_id,job_card_number,channel,recipient_phone,message_text,media_id,wa_message_id,status,error_message,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (jc_id, jc["job_card_number"], "cloud_api", e164 or jc["mobile_number"], msg, res["media_id"], res["wa_message_id"], res["status"], res["error"], ts, ts),
+        )
+    if res.get("ok"):
+        flash("Job Card PDF sent via WhatsApp Business Cloud API. Waiting for delivery confirmation.", "success")
+    else:
+        flash(f"Job Card WhatsApp delivery failed: {res.get('error')}", "error")
+    return redirect(url_for("job_card_detail", jc_id=jc_id))
 
 
 @app.errorhandler(404)

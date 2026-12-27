@@ -1,0 +1,287 @@
+{% extends 'base.html' %}
+{% set jc = bundle.jc if bundle else None %}
+{% block title %}{{ 'Edit Job Card #' ~ jc.job_card_number if jc else 'Create New Job Card' }}{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('job_card_dashboard') }}">Job Cards</a> › {{ 'Edit #' ~ jc.job_card_number if jc else 'New Job Card' }}{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">QUICK SERVICE JOB CARD</p>
+    <h1>{{ 'Edit Job Card #' ~ jc.job_card_number if jc else 'Create New Job Card' }}</h1>
+    <p class="muted">Digital motorcycle service intake, receipt inspection, and job checklist. Creating a Job Card never deducts stock.</p>
+  </div>
+  <a class="btn btn-outline" href="{{ url_for('job_card_detail', jc_id=jc.id) if jc else url_for('job_card_dashboard') }}">← Back</a>
+</div>
+
+{% if not jc %}
+<div class="panel form-panel" style="margin-bottom:16px">
+  <div class="panel-heading"><div><h2>Search Existing Customer / Vehicle</h2><p>Prefill customer &amp; motorcycle details by name, mobile, or registration number.</p></div></div>
+  <div style="display:flex;gap:10px;flex-wrap:wrap">
+    <input type="search" id="jc-lookup-input" placeholder="Enter name, mobile or KA16EX4663..." style="flex:1;min-width:240px">
+    <button type="button" class="btn btn-outline" id="jc-lookup-btn">Find Record</button>
+  </div>
+  <div id="jc-lookup-results" style="margin-top:10px"></div>
+</div>
+{% endif %}
+
+<form method="post" class="stack-form" id="job-card-form">
+  <div class="panel form-panel">
+    <h2>Warranty &amp; Header</h2>
+    <div class="form-grid four">
+      <label>Warranty type
+        <select name="warranty_type">
+          <option value="Post Warranty" {% if not jc or jc.warranty_type == 'Post Warranty' %}selected{% endif %}>Post Warranty</option>
+          <option value="Warranty" {% if jc and jc.warranty_type == 'Warranty' %}selected{% endif %}>Warranty</option>
+        </select>
+      </label>
+      <label>Job Card date <input type="date" name="job_card_date" value="{{ jc.job_card_date if jc else today }}" required></label>
+      <label>Time In <input name="time_in" value="{{ jc.time_in if jc else default_time_in }}" maxlength="20"></label>
+      <label>Job Card number <input value="{{ jc.job_card_number if jc else 'Auto-assigned sequentially' }}" readonly></label>
+    </div>
+  </div>
+
+  <div class="two-column">
+    <div class="panel form-panel">
+      <h2>Customer Details</h2>
+      <div class="form-grid two">
+        <label>Customer Name <input name="customer_name" required maxlength="80" minlength="2" data-person-name value="{{ jc.customer_name if jc else '' }}" placeholder="Customer full name"></label>
+        <label>HMCL Good Life Holder
+          <select name="good_life_holder">
+            <option value="0" {% if not jc or not jc.good_life_holder %}selected{% endif %}>No</option>
+            <option value="1" {% if jc and jc.good_life_holder %}selected{% endif %}>Yes</option>
+          </select>
+        </label>
+        <label class="span-2">Address <input name="customer_address" maxlength="200" value="{{ jc.customer_address if jc else '' }}" placeholder="Customer address"></label>
+        <label>Mobile Number <input name="mobile_number" type="tel" maxlength="13" pattern="(?:\+91)?[6-9][0-9]{9}" value="{{ jc.mobile_number if jc else '' }}" placeholder="10-digit mobile"></label>
+        <label>Email Address <input name="email_address" type="email" maxlength="120" value="{{ jc.email_address if jc else '' }}" placeholder="Optional"></label>
+        <label>Office Phone <input name="office_phone" maxlength="20" value="{{ jc.office_phone if jc else '' }}"></label>
+        <label>Residential Phone <input name="residential_phone" maxlength="20" value="{{ jc.residential_phone if jc else '' }}"></label>
+      </div>
+    </div>
+
+    <div class="panel form-panel">
+      <h2>Motorcycle Details</h2>
+      <div class="form-grid two">
+        <label>Registration Number <input name="registration_no" required maxlength="12" data-vehicle-number value="{{ jc.registration_no if jc else '' }}" placeholder="KA16EX4663" autocapitalize="characters"></label>
+        <label>Motorcycle Model <input name="vehicle_model" required maxlength="60" data-label-field value="{{ jc.vehicle_model if jc else '' }}" placeholder="e.g. Splendor+ / Activa"></label>
+        <label>Colour <input name="vehicle_colour" maxlength="30" value="{{ jc.vehicle_colour if jc else '' }}" placeholder="e.g. Black / Red"></label>
+        <label>Key Number <input name="key_number" maxlength="30" value="{{ jc.key_number if jc else '' }}"></label>
+        <label>Kilometre Reading <input name="km_reading" type="number" min="0" max="999999" step="1" value="{{ jc.km_reading if jc else '' }}" placeholder="e.g. 12500"></label>
+        <label>Date of Sale (D.O.S.) <input type="date" name="date_of_sale" value="{{ jc.date_of_sale if jc else '' }}"></label>
+        <label>Engine Number <input name="engine_no" maxlength="40" value="{{ jc.engine_no if jc else '' }}"></label>
+        <label>Frame / Chassis Number <input name="frame_no" maxlength="40" value="{{ jc.frame_no if jc else '' }}"></label>
+        <label class="span-2">History Card Number <input name="history_card_no" maxlength="40" value="{{ jc.history_card_no if jc else '' }}"></label>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel form-panel">
+    <h2>Standard Jobs, Other Jobs &amp; Supervisor Comments</h2>
+    <div class="three-column" style="display:grid;grid-template-columns:1.25fr 1fr .85fr;gap:16px">
+      <div>
+        <h3 style="font-size:13px;margin-bottom:8px">Standard Jobs Checklist</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Job</th><th>Req</th><th>Done</th><th>N/A</th></tr></thead>
+            <tbody>
+              {% set std_map = {} %}
+              {% if bundle %}{% for s in bundle.std_jobs %}{% set _ = std_map.update({s.job_order: s}) %}{% endfor %}{% endif %}
+              {% for jname in standard_jobs_list %}
+              {% set row = std_map.get(loop.index) %}
+              <tr>
+                <td style="font-size:12px">{{ loop.index }}. {{ jname }}</td>
+                <td><input type="checkbox" name="std_req_{{ loop.index }}" value="1" {% if row and row.requested %}checked{% endif %}></td>
+                <td><input type="checkbox" name="std_comp_{{ loop.index }}" value="1" {% if row and row.completed %}checked{% endif %}></td>
+                <td><input type="checkbox" name="std_na_{{ loop.index }}" value="1" {% if row and row.not_applicable %}checked{% endif %}></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <h3 style="font-size:13px;margin:0">Other Jobs / Complaints</h3>
+          <button type="button" class="btn btn-outline btn-small" id="add-jc-other-btn">＋ Add</button>
+        </div>
+        <div id="jc-other-jobs-list" style="display:grid;gap:8px">
+          {% if bundle and bundle.add_jobs %}
+          {% for aj in bundle.add_jobs %}
+          <div style="display:flex;gap:6px;align-items:center">
+            <input name="additional_job_desc" value="{{ aj.description }}" maxlength="200" style="flex:1">
+            <label class="checkbox-label"><input type="checkbox" name="additional_job_comp_{{ loop.index0 }}" value="1" {% if aj.completed %}checked{% endif %}><span>Done</span></label>
+          </div>
+          {% endfor %}
+          {% else %}
+          <input name="additional_job_desc" maxlength="200" placeholder="e.g. Starting problem / Brake noise">
+          <input name="additional_job_desc" maxlength="200" placeholder="Additional complaint (optional)">
+          {% endif %}
+        </div>
+      </div>
+
+      <div>
+        <h3 style="font-size:13px;margin-bottom:8px">Supervisor Comments</h3>
+        <textarea name="supervisor_comments" rows="12" maxlength="400" placeholder="Service supervisor observations and instructions...">{{ jc.supervisor_comments if jc else '' }}</textarea>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel form-panel">
+    <h2>Oil Change Information</h2>
+    <div class="form-grid three">
+      <label>Oil Change Required
+        <select name="oil_change_required">
+          <option value="0" {% if not jc or not jc.oil_change_required %}selected{% endif %}>No</option>
+          <option value="1" {% if jc and jc.oil_change_required %}selected{% endif %}>Yes</option>
+        </select>
+      </label>
+      <label>Oil Brand <input name="oil_brand" list="oil-brand-list" maxlength="80" value="{{ jc.oil_brand if jc else 'Hero Genuine Oil 4T Plus' }}"></label>
+      <datalist id="oil-brand-list">{% for b in oil_brands %}<option value="{{ b }}">{% endfor %}</datalist>
+      <label>Type of Oil <input name="oil_type" maxlength="40" value="{{ jc.oil_type if jc else '' }}" placeholder="e.g. 4T Synthetic / Mineral"></label>
+      <label>Oil Grade <input name="oil_grade" maxlength="30" value="{{ jc.oil_grade if jc else '' }}" placeholder="e.g. 10W-30"></label>
+      <label>Quantity <input name="oil_qty" maxlength="20" value="{{ jc.oil_qty if jc else '' }}" placeholder="e.g. 900 ml / 1 L"></label>
+      <label>Link to Stock Item (for reference only, no stock deducted)
+        <select name="oil_part_id">
+          <option value="">None</option>
+          {% for p in oil_parts %}
+          <option value="{{ p.id }}" {% if jc and jc.oil_part_id == p.id %}selected{% endif %}>{{ p.name }} ({{ p.part_no }} · {{ '%g'|format(p.qty) }} {{ p.unit }})</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="span-3">Additional Oil Notes <input name="oil_notes" maxlength="200" value="{{ jc.oil_notes if jc else '' }}"></label>
+    </div>
+  </div>
+
+  <div class="panel form-panel">
+    <h2>Motorcycle Receipt Report &amp; Pre-Service Condition</h2>
+    {% set insp_map = {} %}
+    {% if bundle %}{% for it in bundle.inspections %}{% set _ = insp_map.update({it.item_name: it.item_value}) %}{% endfor %}{% endif %}
+    <div class="form-grid four">
+      {% for item_name, kind_type in receipt_items %}
+      {% set key = item_name.lower().replace(' ', '_') %}
+      <label>{{ item_name }}
+        <select name="insp_{{ key }}">
+          {% set choices = yesno_choices if kind_type == 'yesno' else condition_choices %}
+          {% for ch in choices %}
+          <option value="{{ ch }}" {% if (insp_map.get(item_name) == ch) or (not bundle and loop.first) %}selected{% endif %}>{{ ch }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endfor %}
+    </div>
+
+    <div class="form-grid three" style="margin-top:14px">
+      <div>
+        <span style="display:block;font-size:12px;font-weight:600;margin-bottom:6px">Fuel Level Gauge (E to F)</span>
+        <div style="display:flex;gap:12px;flex-wrap:wrap">
+          {% for fl in fuel_choices %}
+          <label class="checkbox-label"><input type="radio" name="fuel_level" value="{{ fl }}" {% if (jc and jc.fuel_level == fl) or (not jc and fl == '1/2') %}checked{% endif %}><span>{{ fl }}</span></label>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="span-2">
+        <span style="display:block;font-size:12px;font-weight:600;margin-bottom:6px">Accessories Received</span>
+        {% set acc_list = (jc.accessories_json|from_json if (jc and jc.accessories_json and from_json is defined) else []) %}
+        <div style="display:flex;gap:14px;flex-wrap:wrap;margin-bottom:6px">
+          {% for acc in ['Helmet', 'Documents', 'Additional Mirrors', 'Luggage Box'] %}
+          <label class="checkbox-label"><input type="checkbox" name="accessories" value="{{ acc }}"><span>{{ acc }}</span></label>
+          {% endfor %}
+        </div>
+        <input name="accessories_other" placeholder="Other accessories (comma-separated)" maxlength="200">
+      </div>
+      <label>Dents Notes <input name="dents_notes" maxlength="200" value="{{ jc.dents_notes if jc else '' }}"></label>
+      <label>Scratches Notes <input name="scratches_notes" maxlength="200" value="{{ jc.scratches_notes if jc else '' }}"></label>
+      <label>Other Observations <input name="other_observations" maxlength="200" value="{{ jc.other_observations if jc else '' }}"></label>
+    </div>
+
+    <div class="divider"></div>
+    <h3 style="font-size:13px;margin-bottom:8px">Additional Damage Checklist</h3>
+    {% set dmg_map = {} %}
+    {% if bundle %}{% for d in bundle.damages %}{% set _ = dmg_map.update({d.area_name: d}) %}{% endfor %}{% endif %}
+    <div class="form-grid three">
+      {% for area in damage_areas %}
+      {% set key = area.lower().replace(' ', '_') %}
+      {% set drow = dmg_map.get(area) %}
+      <div style="border:1px solid #dce4f0;border-radius:8px;padding:8px 10px">
+        <strong style="font-size:12px">{{ area }}</strong>
+        <div style="display:flex;gap:12px;margin:4px 0">
+          <label class="checkbox-label"><input type="checkbox" name="dmg_dent_{{ key }}" value="1" {% if drow and drow.has_dent %}checked{% endif %}><span>Dent</span></label>
+          <label class="checkbox-label"><input type="checkbox" name="dmg_scratch_{{ key }}" value="1" {% if drow and drow.has_scratch %}checked{% endif %}><span>Scratch</span></label>
+        </div>
+        <input name="dmg_note_{{ key }}" value="{{ drow.notes if drow else '' }}" maxlength="120" placeholder="Area comment">
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="panel form-panel">
+    <h2>Job Schedule &amp; Assignment</h2>
+    <div class="form-grid four">
+      <label>Expected Delivery Date <input type="date" name="expected_delivery_date" value="{{ jc.expected_delivery_date if jc else '' }}"></label>
+      <label>Expected Delivery Time <input name="expected_delivery_time" maxlength="20" value="{{ jc.expected_delivery_time if jc else '' }}" placeholder="e.g. 05:30 PM"></label>
+      <label>Mechanic Name <input name="mechanic_name" list="mechanics-list" maxlength="60" value="{{ jc.mechanic_name if jc else '' }}" placeholder="Select or type mechanic"></label>
+      <label>Team Supervisor <input name="supervisor_name" list="supervisors-list" maxlength="60" value="{{ jc.supervisor_name if jc else (supervisors[0] if supervisors else '') }}"></label>
+      <datalist id="mechanics-list">{% for m in mechanics %}<option value="{{ m }}">{% endfor %}</datalist>
+      <datalist id="supervisors-list">{% for s in supervisors %}<option value="{{ s }}">{% endfor %}</datalist>
+    </div>
+  </div>
+
+  <div class="form-actions">
+    <a class="btn btn-outline" href="{{ url_for('job_card_detail', jc_id=jc.id) if jc else url_for('job_card_dashboard') }}">Cancel</a>
+    <button class="btn btn-primary" type="submit">{{ 'Save Job Card Changes' if jc else 'Save Job Card' }}</button>
+  </div>
+</form>
+
+<script>
+(function () {
+  const lookupBtn = document.getElementById("jc-lookup-btn");
+  const lookupInput = document.getElementById("jc-lookup-input");
+  const resultsDiv = document.getElementById("jc-lookup-results");
+  if (lookupBtn && lookupInput && resultsDiv) {
+    async function runLookup() {
+      const q = lookupInput.value.trim();
+      if (!q) return;
+      const resp = await fetch(`/api/job-cards/lookup?q=${encodeURIComponent(q)}`);
+      const data = await resp.json();
+      if (!data.matches || !data.matches.length) {
+        resultsDiv.innerHTML = '<small class="muted">No matching customer or vehicle found. Enter new details below.</small>';
+        return;
+      }
+      resultsDiv.innerHTML = data.matches.map((m, idx) =>
+        `<button type="button" class="btn btn-outline btn-small" style="margin:2px 6px 2px 0" data-pick="${idx}">${m.customer_name || 'Customer'} · ${m.mobile_number || ''} · ${m.registration_no || ''} ${m.model || ''}</button>`
+      ).join("");
+      resultsDiv.querySelectorAll("[data-pick]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const m = data.matches[Number(btn.dataset.pick)];
+          const f = document.getElementById("job-card-form");
+          if (m.customer_name) f.customer_name.value = m.customer_name;
+          if (m.mobile_number) f.mobile_number.value = m.mobile_number;
+          if (m.customer_address) f.customer_address.value = m.customer_address;
+          if (m.registration_no) f.registration_no.value = m.registration_no;
+          if (m.model) f.vehicle_model.value = m.model;
+          if (m.colour) f.vehicle_colour.value = m.colour;
+          if (m.key_no) f.key_number.value = m.key_no;
+          if (m.engine_no) f.engine_no.value = m.engine_no;
+          if (m.frame_no) f.frame_no.value = m.frame_no;
+          if (m.date_of_sale) f.date_of_sale.value = m.date_of_sale;
+          if (m.history_card_no) f.history_card_no.value = m.history_card_no;
+          if (m.last_km) f.km_reading.value = m.last_km;
+        });
+      });
+    }
+    lookupBtn.addEventListener("click", runLookup);
+  }
+  const addOtherBtn = document.getElementById("add-jc-other-btn");
+  const otherList = document.getElementById("jc-other-jobs-list");
+  if (addOtherBtn && otherList) {
+    addOtherBtn.addEventListener("click", () => {
+      const inp = document.createElement("input");
+      inp.name = "additional_job_desc";
+      inp.maxLength = 200;
+      inp.placeholder = "Additional complaint";
+      otherList.appendChild(inp);
+    });
+  }
+})();
+</script>
+{% endblock %}
