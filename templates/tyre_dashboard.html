@@ -12,6 +12,11 @@
   </div>
 </div>
 
+<div class="section-art-strip tyre-art-strip">
+  <img src="{{ url_for('static', filename='images/tyre_management_banner.jpg') }}" alt="Two-wheeler tyres and spare parts">
+  <div><strong>Multi-Brand Tyre Centre</strong><small>Track scooter &amp; motorcycle tyres by size, tube type, GST and live stock.</small></div>
+</div>
+
 <div class="metrics-grid">
   <div class="metric-card"><span>Tyre SKUs</span><strong>{{ stats.total_skus }}</strong><small>Active catalogue items</small></div>
   <div class="metric-card"><span>Tyres in stock</span><strong>{{ '%.3g'|format(stats.total_units) }}</strong><small>Total units available</small></div>

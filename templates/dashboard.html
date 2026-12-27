@@ -2,6 +2,14 @@
 {% block title %}Dashboard{% endblock %}{% block breadcrumb %}Dashboard{% endblock %}
 {% block content %}
 <div class="page-heading"><div><p class="eyebrow">WORKSHOP OVERVIEW</p><h1>Dashboard</h1><p class="muted">A quick look at today's business activity.</p></div><div class="heading-actions"><a class="btn btn-primary" href="{{ url_for('sale_new') }}">＋ New Sales Bill</a><a class="btn btn-outline" href="{{ url_for('service_new') }}">＋ New Service Bill</a></div></div>
+<div class="panel brand-showcase-banner">
+  <div class="brand-showcase-copy">
+    <p class="eyebrow">ESTABLISHED MULTI-BRAND WORKSHOP</p>
+    <h2>{{ shop.shop_name }}</h2>
+    <p class="muted">{{ shop.business_type }} · Genuine spares, tyres &amp; precision vehicle service.</p>
+  </div>
+  <img class="brand-showcase-cutout" src="{{ url_for('static', filename='images/design_cutout.png') }}" alt="Precision workshop service bay">
+</div>
 <div class="stats-grid">
   <article class="stat-card"><div class="stat-icon blue">₹</div><div class="stat-label">Today's sales</div><div class="stat-value">₹{{ '%.2f'|format(sales.v + services.v) }}</div><div class="stat-foot">{{ sales.n }} sales · {{ services.n }} service bills</div></article>
   <article class="stat-card"><div class="stat-icon green">⇧</div><div class="stat-label">Today's purchases</div><div class="stat-value">₹{{ '%.2f'|format(purchases.v) }}</div><div class="stat-foot">{{ purchases.n }} purchase entries</div></article>

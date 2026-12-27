@@ -8,6 +8,44 @@ from typing import Any, Mapping, Sequence
 from fpdf import FPDF
 from fpdf.enums import XPos, YPos
 
+try:
+    from desktop.paths import get_resource_root
+except Exception:
+    def get_resource_root() -> Path:
+        return Path(__file__).resolve().parent
+
+
+# Configurable invoice watermark settings
+WATERMARK_ENABLED = True
+WATERMARK_WIDTH_MM = 165.0
+WATERMARK_ASPECT_HEIGHT_OVER_WIDTH = 424.0 / 723.0  # Preserves original 723x424 ratio
+
+
+def _branding_asset(filename: str) -> Path | None:
+    root = get_resource_root()
+    candidate = root / "static" / "images" / filename
+    return candidate if candidate.exists() else None
+
+
+class _BrandedInvoicePDF(FPDF):
+    """FPDF subclass that renders the subtle faded watermark behind every page."""
+
+    def __init__(self, watermark_path: Path | None = None, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._watermark_path = watermark_path
+
+    def header(self) -> None:
+        if not WATERMARK_ENABLED or not self._watermark_path or not self._watermark_path.exists():
+            return
+        # Draw centered background watermark before any page content so it sits behind text & tables
+        page_w = self.w
+        page_h = self.h
+        wm_w = min(WATERMARK_WIDTH_MM, page_w - 28.0)
+        wm_h = wm_w * WATERMARK_ASPECT_HEIGHT_OVER_WIDTH
+        x = (page_w - wm_w) / 2.0
+        y = (page_h - wm_h) / 2.0
+        self.image(str(self._watermark_path), x=x, y=y, w=wm_w, h=wm_h)
+
 
 def _ascii_safe(text: Any) -> str:
     """Normalize text for built-in PDF Helvetica font (replace unsupported symbols cleanly)."""
@@ -80,7 +118,10 @@ def generate_invoice_pdf(
     safe_no = "".join(ch for ch in invoice_no if ch.isalnum() or ch in ("-", "_"))
     out_path = pdf_dir / f"{kind}_{safe_no}.pdf"
 
-    pdf = FPDF(orientation="P", unit="mm", format="A4")
+    watermark_path = _branding_asset("bill_background_faded.jpg")
+    logo_path = _branding_asset("logo_god_thumb.jpg") or _branding_asset("logo_god.jpg")
+
+    pdf = _BrandedInvoicePDF(watermark_path=watermark_path, orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=True, margin=14)
     pdf.add_page()
 
@@ -90,13 +131,18 @@ def generate_invoice_pdf(
     light_bg = (244, 247, 252)
     border = (218, 226, 238)
 
-    # Header badge + Shop info
-    pdf.set_fill_color(*blue)
-    pdf.set_text_color(255, 255, 255)
-    pdf.set_font("Helvetica", "B", 14)
-    pdf.rect(12, 12, 14, 14, style="F")
-    pdf.set_xy(12, 15.5)
-    pdf.cell(14, 7, "SG", align="C")
+    # Header logo + Shop info (preserving 3:4 portrait aspect ratio of god_photo_for_logo.jpg)
+    if logo_path:
+        pdf.set_draw_color(*border)
+        pdf.rect(12, 11, 15, 20, style="D")
+        pdf.image(str(logo_path), x=12.4, y=11.4, w=14.2, h=19.2)
+    else:
+        pdf.set_fill_color(*blue)
+        pdf.set_text_color(255, 255, 255)
+        pdf.set_font("Helvetica", "B", 14)
+        pdf.rect(12, 12, 14, 14, style="F")
+        pdf.set_xy(12, 15.5)
+        pdf.cell(14, 7, "SG", align="C")
 
     pdf.set_xy(30, 12)
     pdf.set_text_color(*blue)
@@ -135,7 +181,7 @@ def generate_invoice_pdf(
     y_header_right = pdf.get_y()
 
     # Blue divider — always below both left shop block and right title block
-    y_rule = max(y_header_left, y_header_right, 30) + 4
+    y_rule = max(y_header_left, y_header_right, 33) + 4
     pdf.set_draw_color(*blue)
     pdf.set_line_width(0.8)
     pdf.line(12, y_rule, 198, y_rule)

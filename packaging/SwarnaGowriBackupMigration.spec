@@ -9,7 +9,7 @@ a = Analysis(
     [str(ROOT / "backup_migration" / "gui.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[],
+    datas=[(str(ROOT / "static" / "app_icon.ico"), "static")],
     hiddenimports=["pyzipper", "Cryptodome", "tkinter", "tkinter.filedialog", "tkinter.messagebox", "tkinter.simpledialog", "tkinter.ttk"],
     hookspath=[],
     hooksconfig={},

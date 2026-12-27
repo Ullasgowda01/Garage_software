@@ -18,7 +18,7 @@ from backup_migration.core import (
     preview_legacy_migration,
     restore_structured_backup,
 )
-from desktop.paths import ensure_data_layout, get_downloads_dir
+from desktop.paths import ensure_data_layout, get_downloads_dir, get_resource_root
 from version import APP_NAME, APP_VERSION
 
 
@@ -46,6 +46,12 @@ class BackupMigrationApp(tk.Tk):
         self.geometry("820x680")
         self.minsize(720, 580)
         self.configure(bg="#f4f6fb")
+        ico = get_resource_root() / "static" / "app_icon.ico"
+        if os.name == "nt" and ico.exists():
+            try:
+                self.iconbitmap(str(ico))
+            except Exception:
+                pass
         self._build_ui()
         self.refresh_diagnostics()
 
