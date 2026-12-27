@@ -111,7 +111,7 @@
                         <td class="available-cell">—</td>
                         <td><input name="part_qty" type="number" min="1" max="999999" step="1" value="{{ item.qty|int }}"
                                 inputmode="numeric" aria-label="Quantity used"></td>
-                        <td><input name="part_rate" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(item.rate) }}"
+                        <td><input name="part_rate" type="number" min="0" max="100000000" step="any" value="{{ '%.2f'|format(item.rate) }}"
                                 data-edited="1" inputmode="decimal" aria-label="Part rate"></td>
                         <td class="line-total">₹{{ '%.2f'|format(item.amount) }}</td>
                         <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button>
@@ -128,7 +128,7 @@
                         <td class="available-cell">—</td>
                         <td><input name="part_qty" type="number" min="1" max="999999" step="1" value="1"
                                 inputmode="numeric" aria-label="Quantity used"></td>
-                        <td><input name="part_rate" type="number" min="0" max="100000000" step="0.01" value="0"
+                        <td><input name="part_rate" type="number" min="0" max="100000000" step="any" value="0"
                                 inputmode="decimal" aria-label="Part rate"></td>
                         <td class="line-total">₹0.00</td>
                         <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button>
@@ -161,9 +161,9 @@
                     <tr class="labour-row">
                         <td><input name="labour_name" maxlength="80" data-label-field value="{{ item.item_name }}" placeholder="e.g. OIL CHANGE">
                         </td>
-                        <td><input name="labour_amount" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(item.amount) }}"
+                        <td><input name="labour_amount" type="number" min="0" max="100000000" step="any" value="{{ '%.2f'|format(item.amount) }}"
                                 inputmode="decimal"></td>
-                        <td><input name="labour_gst_rate" type="number" min="0" max="100" step="0.01" value="{{ '%.2f'|format(item.gst_rate|float if item.gst_rate is defined else 0) }}" list="gst-rate-options" placeholder="GST %" aria-label="Service GST %"></td>
+                        <td><input name="labour_gst_rate" type="number" min="0" max="100" step="any" value="{{ '%.2f'|format(item.gst_rate|float if item.gst_rate is defined else 0) }}" list="gst-rate-options" placeholder="GST %" aria-label="Service GST %"></td>
                         <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button>
                         </td>
                     </tr>
@@ -172,9 +172,9 @@
                     <tr class="labour-row">
                         <td><input name="labour_name" maxlength="80" data-label-field placeholder="e.g. OIL CHANGE">
                         </td>
-                        <td><input name="labour_amount" type="number" min="0" max="100000000" step="0.01" value="0"
+                        <td><input name="labour_amount" type="number" min="0" max="100000000" step="any" value="0"
                                 inputmode="decimal"></td>
-                        <td><input name="labour_gst_rate" type="number" min="0" max="100" step="0.01" value="0" list="gst-rate-options" placeholder="GST %" aria-label="Service GST %"></td>
+                        <td><input name="labour_gst_rate" type="number" min="0" max="100" step="any" value="0" list="gst-rate-options" placeholder="GST %" aria-label="Service GST %"></td>
                         <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button>
                         </td>
                     </tr>
@@ -211,9 +211,9 @@
                 <option value="amount" {% if not bill or (bill.discount_mode or 'amount') == 'amount' %}selected{% endif %}>Fixed Amount (₹)</option>
                 <option value="percent" {% if bill and bill.discount_mode == 'percent' %}selected{% endif %}>Percentage (%)</option>
             </select></label>
-            <label>Discount value<input name="discount_value" type="number" min="0" max="100000000" step="0.01"
+            <label>Discount value<input name="discount_value" type="number" min="0" max="100000000" step="any"
                     value="{{ '%.2f'|format(bill.discount_value if bill and bill.discount_value else (bill.discount if bill else 0)) }}" data-discount><small class="field-help" data-discount-preview>Discount: ₹0.00</small></label>
-            <label>Advance received (₹)<input name="advance" type="number" min="0" max="100000000" step="0.01"
+            <label>Advance received (₹)<input name="advance" type="number" min="0" max="100000000" step="any"
                     value="{{ '%.2f'|format(bill.advance) if bill else '0' }}"></label>
             <label class="checkbox-label"><input type="checkbox" name="reverse_charge" value="1" {% if bill and bill.reverse_charge %}checked{% endif %}><span>Reverse charge applicable</span></label>
             <label class="span-2">Notes<input name="notes" maxlength="500"
@@ -237,7 +237,7 @@
         <td class="available-cell">—</td>
         <td><input name="part_qty" type="number" min="1" max="999999" step="1" value="1" inputmode="numeric"
                 aria-label="Quantity used"></td>
-        <td><input name="part_rate" type="number" min="0" max="100000000" step="0.01" value="0" inputmode="decimal"
+        <td><input name="part_rate" type="number" min="0" max="100000000" step="any" value="0" inputmode="decimal"
                 aria-label="Part rate"></td>
         <td class="line-total">₹0.00</td>
         <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
@@ -246,9 +246,9 @@
 <template id="labour-row-template">
     <tr class="labour-row">
         <td><input name="labour_name" maxlength="80" data-label-field placeholder="e.g. WASHING"></td>
-        <td><input name="labour_amount" type="number" min="0" max="100000000" step="0.01" value="0" inputmode="decimal">
+        <td><input name="labour_amount" type="number" min="0" max="100000000" step="any" value="0" inputmode="decimal">
         </td>
-        <td><input name="labour_gst_rate" type="number" min="0" max="100" step="0.01" value="0" list="gst-rate-options" placeholder="GST %" aria-label="Service GST %"></td>
+        <td><input name="labour_gst_rate" type="number" min="0" max="100" step="any" value="0" list="gst-rate-options" placeholder="GST %" aria-label="Service GST %"></td>
         <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
     </tr>
 </template>

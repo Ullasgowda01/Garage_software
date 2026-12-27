@@ -24,9 +24,9 @@
           {% endfor %}
         </select>
       </label>
-      <label>GST Percentage (%) <input name="gst_rate" type="number" step="0.01" min="0" max="100" list="gst-rate-options" value="0" placeholder="e.g. 18"></label>
+      <label>GST Percentage (%) <input name="gst_rate" type="number" step="any" min="0" max="100" list="gst-rate-options" value="0" placeholder="e.g. 18"></label>
       <datalist id="gst-rate-options">{% for r in gst_rates %}<option value="{{ '%g'|format(r) }}">{% endfor %}</datalist>
-      <label>Default Amount (₹) <input name="default_amount" type="number" step="0.01" min="0" max="100000000" value="0"></label>
+      <label>Default Amount (₹) <input name="default_amount" type="number" step="any" min="0" max="100000000" value="0"></label>
       <label>Description <input name="description" maxlength="200" placeholder="Optional description"></label>
     </div>
     <div class="form-actions"><button class="btn btn-primary" type="submit">Save Service Charge</button></div>

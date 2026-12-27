@@ -139,9 +139,11 @@ class GstBillingEligibilityAndCalcTests(unittest.TestCase):
         self.assertAlmostEqual(float(s1_items[0]["discount_alloc"]), 100.00)
         self.assertAlmostEqual(float(s1_items[1]["discount_alloc"]), 50.00)
 
-        # Part 10: PDF endpoint for GST Tax Invoice must NOT serve old non-GST PDF
-        pdf_r = self.client.get(f"/sales/{s1['id']}/pdf", follow_redirects=True)
-        self.assertIn("awaiting final approved GST PDF layout", pdf_r.get_data(as_text=True))
+        # Part 10: PDF endpoint for GST Tax Invoice now serves the redesigned GST Tax Invoice PDF
+        pdf_r = self.client.get(f"/sales/{s1['id']}/pdf")
+        self.assertEqual(pdf_r.status_code, 200)
+        self.assertEqual(pdf_r.mimetype, "application/pdf")
+        self.assertTrue(pdf_r.data.startswith(b"%PDF-"))
 
         # 6: Inter-state IGST (Maharashtra)
         self.client.post("/sales/new", data={

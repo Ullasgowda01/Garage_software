@@ -192,14 +192,14 @@ class JobCardTests(unittest.TestCase):
         with garage.db_conn() as conn:
             self.assertEqual(conn.execute("SELECT status FROM job_cards WHERE id=?", (jc["id"],)).fetchone()["status"], "Delivered")
 
-        # G: One-page A4 portrait PDF verification
+        # G: Two-page A4 portrait PDF verification
         pdf_resp = self.client.get(f"/job-cards/{jc['id']}/pdf")
         self.assertEqual(pdf_resp.status_code, 200)
         pdf_bytes = pdf_resp.data
         pdf_resp.close()
         pdf_file = self.layout["job_cards_dir"] / f"JobCard_{jc['job_card_number']}.pdf"
         reader = PdfReader(str(pdf_file))
-        self.assertEqual(len(reader.pages), 1)
+        self.assertEqual(len(reader.pages), 2)
         box = reader.pages[0].mediabox
         self.assertAlmostEqual(float(box.width), 595.28, delta=2.0)
         self.assertAlmostEqual(float(box.height), 841.89, delta=2.0)

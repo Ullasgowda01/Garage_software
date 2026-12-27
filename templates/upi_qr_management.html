@@ -1,20 +1,21 @@
 {% extends 'base.html' %}
-{% block title %}UPI Payment QR Management{% endblock %}
-{% block breadcrumb %}<a href="{{ url_for('settings') }}">Settings</a> › UPI Payment QR Management{% endblock %}
+{% block title %}UPI Payment QR Library{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('settings') }}">Settings</a> › UPI Payment QR Library{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <p class="eyebrow">OWNER SETTINGS</p>
-    <h1>UPI Payment QR Management</h1>
-    <p class="muted">Maintain unlimited UPI QR profiles for counters, employees and billing categories. Protected by Owner PIN.</p>
+    <h1>UPI Payment QR Library</h1>
+    <p class="muted">Manage unlimited UPI QR profiles, category defaults, and dynamic/static UPI payment preferences in one place. Protected by Owner PIN.</p>
   </div>
   <div class="heading-actions">
-    <a class="btn btn-outline" href="{{ url_for('upi_payment_settings') }}">Dynamic UPI Settings →</a>
+    <a class="btn btn-outline" href="#qr-profiles">QR Profiles</a>
+    <a class="btn btn-outline" href="#preferences">Payment Preferences &amp; Defaults</a>
   </div>
 </div>
 
-<div class="two-column">
-  <form method="post" action="{{ url_for('upi_qr_create') }}" enctype="multipart/form-data" class="panel form-panel">
+<div id="qr-profiles">
+  <form method="post" action="{{ url_for('upi_qr_create') }}" enctype="multipart/form-data" class="panel form-panel" style="margin-bottom:18px">
     <h2>Add New UPI QR Profile</h2>
     <div class="form-grid two">
       <label>QR display name <input name="display_name" required maxlength="80" placeholder="e.g. Service Counter UPI"></label>
@@ -34,24 +35,6 @@
       <label class="checkbox-label span-2"><input type="checkbox" name="set_default" value="1"><span>Set as default for selected categories</span></label>
     </div>
     <div class="form-actions"><button class="btn btn-primary" type="submit">＋ Save QR Profile</button></div>
-  </form>
-
-  <form method="post" action="{{ url_for('upi_qr_defaults') }}" class="panel form-panel">
-    <h2>Category Default QR Settings</h2>
-    <p class="muted small-copy">Choose the default active QR profile suggested when payment mode is UPI.</p>
-    <div class="form-grid">
-      {% for cat in categories %}
-      <label>{{ cat }}
-        <select name="default_{{ cat }}">
-          <option value="">No default (ask operator to choose manually)</option>
-          {% for p in profiles if p.is_active %}
-          <option value="{{ p.id }}" {% if defaults_map.get(cat) == p.id %}selected{% endif %}>{{ p.display_name }} — {{ p.account_holder_name }}</option>
-          {% endfor %}
-        </select>
-      </label>
-      {% endfor %}
-    </div>
-    <div class="form-actions"><button class="btn btn-primary" type="submit">Save Category Defaults</button></div>
   </form>
 </div>
 
@@ -113,7 +96,64 @@
     {% endfor %}
   </div>
   {% else %}
-  <div class="empty-state"><span>₹</span><b>No UPI QR profiles yet</b><small>Upload your first shop or counter UPI QR code on the left.</small></div>
+  <div class="empty-state compact"><span>₹</span><b>No UPI QR profiles yet</b><small>Upload your first shop or counter UPI QR code above.</small></div>
   {% endif %}
+</div>
+
+<div id="preferences" class="two-column" style="margin-top:18px">
+  <form method="post" action="{{ url_for('upi_qr_defaults') }}" class="panel form-panel">
+    <h2>Category Default QR Settings</h2>
+    <p class="muted small-copy">Choose the default active QR profile suggested when payment mode is UPI.</p>
+    <div class="form-grid">
+      {% for cat in categories %}
+      <label>{{ cat }}
+        <select name="default_{{ cat }}">
+          <option value="">No default (ask operator to choose manually)</option>
+          {% for p in profiles if p.is_active %}
+          <option value="{{ p.id }}" {% if defaults_map.get(cat) == p.id %}selected{% endif %}>{{ p.display_name }} — {{ p.account_holder_name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endfor %}
+    </div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Save Category Defaults</button></div>
+  </form>
+
+  <form method="post" action="{{ url_for('upi_payment_settings') }}" enctype="multipart/form-data" class="panel form-panel stack-form">
+    <input type="hidden" name="action" value="save">
+    <h2>Dynamic UPI &amp; Fallback Preferences</h2>
+    <p class="muted small-copy">Configure your garage's UPI ID for dynamic balance-due QR generation or upload a static fallback QR. Stored locally only.</p>
+    <label class="checkbox-label">
+      <input type="checkbox" name="upi_enabled" value="1"{% if cfg and cfg.enabled %} checked{% endif %}>
+      <span>Enable dynamic UPI QR code generation for UPI invoices</span>
+    </label>
+    <div class="form-grid two">
+      <label>Owner UPI ID / VPA
+        <input name="upi_id" value="{{ cfg.upi_id if cfg else '' }}" maxlength="120" placeholder="e.g. swarnagowri@okaxis">
+      </label>
+      <label>Payee name
+        <input name="upi_payee_name" value="{{ cfg.payee_name if cfg else '' }}" maxlength="80" data-label-field placeholder="e.g. Suprith MS">
+      </label>
+      <label class="span-2">Business display name
+        <input name="upi_business_display_name" value="{{ cfg.business_display_name if cfg else '' }}" maxlength="100" data-label-field placeholder="SWARNA GOWRI AUTO WORLD">
+      </label>
+    </div>
+    <div class="divider"></div>
+    <p class="muted small-copy">Optional Static UPI QR Fallback (PNG/JPG/WEBP):</p>
+    <div class="restore-upload-form">
+      <input type="file" name="upi_static_qr" accept=".png,.jpg,.jpeg,.webp">
+      {% if cfg and cfg.static_qr_filename %}
+      <button type="submit" name="action" value="remove_static_qr" class="btn btn-outline btn-small">Remove Static QR</button>
+      {% endif %}
+    </div>
+    {% if cfg and cfg.static_qr_filename %}
+    <div style="margin-top:10px">
+      <img src="{{ url_for('upi_static_qr_preview') }}" alt="Static UPI QR" style="max-width:140px;border:1px solid #dce5f2;border-radius:8px;padding:6px;background:#fff">
+    </div>
+    {% endif %}
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Save Payment Preferences</button>
+    </div>
+  </form>
 </div>
 {% endblock %}

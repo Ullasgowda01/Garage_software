@@ -48,7 +48,7 @@
             <td><select name="part_id" class="part-select" required><option value="">Select a tyre</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}" {% if p.id == item.part_id %}selected{% endif %}>[Tyre] {{ p.brand or p.name }} {{ p.model or '' }} {{ p.tyre_size or '' }} ({{ p.part_no }})</option>{% endfor %}</select></td>
             <td class="available-cell">—</td>
             <td><input name="qty" type="number" min="1" max="999999" step="1" value="{{ item.qty|int }}" required inputmode="numeric" aria-label="Quantity"></td>
-            <td><input name="rate" type="number" min="0.01" max="100000000" step="0.01" value="{{ '%.2f'|format(item.rate) }}" data-edited="1" required inputmode="decimal" aria-label="Selling rate"></td>
+            <td><input name="rate" type="number" min="0.01" max="100000000" step="any" value="{{ '%.2f'|format(item.rate) }}" data-edited="1" required inputmode="decimal" aria-label="Selling rate"></td>
             <td class="line-total">₹{{ '%.2f'|format(item.amount) }}</td>
             <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
           </tr>
@@ -58,7 +58,7 @@
             <td><select name="part_id" class="part-select" required><option value="">Select a tyre</option>{% for p in parts %}<option value="{{ p.id }}" data-stock="{{ p.qty }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}">[Tyre] {{ p.brand or p.name }} {{ p.model or '' }} {{ p.tyre_size or '' }} ({{ p.part_no }})</option>{% endfor %}</select></td>
             <td class="available-cell">—</td>
             <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity"></td>
-            <td><input name="rate" type="number" min="0.01" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Selling rate"></td>
+            <td><input name="rate" type="number" min="0.01" max="100000000" step="any" value="0" required inputmode="decimal" aria-label="Selling rate"></td>
             <td class="line-total">₹0.00</td>
             <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
           </tr>
@@ -93,8 +93,8 @@
         <option value="amount" {% if not bill or (bill.discount_mode or 'amount') == 'amount' %}selected{% endif %}>Fixed Amount (₹)</option>
         <option value="percent" {% if bill and bill.discount_mode == 'percent' %}selected{% endif %}>Percentage (%)</option>
       </select></label>
-      <label>Discount value<input name="discount_value" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(bill.discount_value if bill and bill.discount_value else (bill.discount if bill else 0)) }}" data-discount><small class="field-help" data-discount-preview>Discount: ₹0.00</small></label>
-      <label>Advance received (₹)<input name="advance" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(bill.advance) if bill else '0' }}"></label>
+      <label>Discount value<input name="discount_value" type="number" min="0" max="100000000" step="any" value="{{ '%.2f'|format(bill.discount_value if bill and bill.discount_value else (bill.discount if bill else 0)) }}" data-discount><small class="field-help" data-discount-preview>Discount: ₹0.00</small></label>
+      <label>Advance received (₹)<input name="advance" type="number" min="0" max="100000000" step="any" value="{{ '%.2f'|format(bill.advance) if bill else '0' }}"></label>
       <label class="checkbox-label"><input type="checkbox" name="reverse_charge" value="1" {% if bill and bill.reverse_charge %}checked{% endif %}><span>Reverse charge applicable</span></label>
       <label class="span-2">Notes<input name="notes" maxlength="500" value="{{ bill.notes if bill else '' }}" placeholder="Optional"></label>
     </div>
@@ -114,7 +114,7 @@
     <td><select name="part_id" class="part-select" required><option value="">Select a tyre</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}">[Tyre] {{ p.brand or p.name }} {{ p.model or '' }} {{ p.tyre_size or '' }} ({{ p.part_no }})</option>{% endfor %}</select></td>
     <td class="available-cell">—</td>
     <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity"></td>
-    <td><input name="rate" type="number" min="0.01" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Selling rate"></td>
+    <td><input name="rate" type="number" min="0.01" max="100000000" step="any" value="0" required inputmode="decimal" aria-label="Selling rate"></td>
     <td class="line-total">₹0.00</td>
     <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
   </tr>

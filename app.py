@@ -1029,6 +1029,23 @@ def init_db() -> None:
             if "unit_snapshot" not in l_cols:
                 conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN unit_snapshot TEXT NOT NULL DEFAULT 'pcs'")
 
+        jc_cols = {row["name"] for row in conn.execute("PRAGMA table_info(job_cards)").fetchall()}
+        for col_name, col_def in (
+            ("final_washing", "TEXT NOT NULL DEFAULT ''"),
+            ("final_oil_change", "TEXT NOT NULL DEFAULT ''"),
+            ("final_jobs_listed", "TEXT NOT NULL DEFAULT ''"),
+            ("final_pending", "TEXT NOT NULL DEFAULT ''"),
+            ("final_advice", "TEXT NOT NULL DEFAULT ''"),
+            ("ok_for_delivery", "INTEGER NOT NULL DEFAULT 0"),
+            ("outside_jobs_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("est_labour", "REAL"),
+            ("est_parts", "REAL"),
+            ("est_consumables", "REAL"),
+            ("est_total", "REAL"),
+        ):
+            if col_name not in jc_cols:
+                conn.execute(f"ALTER TABLE job_cards ADD COLUMN {col_name} {col_def}")
+
         tp_cols = {row["name"] for row in conn.execute("PRAGMA table_info(tyre_profiles)").fetchall()}
         for col_name, col_def in (
             ("ply_rating", "TEXT NOT NULL DEFAULT ''"),
@@ -1193,6 +1210,27 @@ def setup_and_owner_gate():
     return None
 
 
+@app.template_filter("inr")
+def format_inr(value: Any) -> str:
+    try:
+        amount = float(value or 0)
+    except (TypeError, ValueError):
+        amount = 0.0
+    neg = amount < 0
+    whole_str, frac_str = f"{abs(amount):.2f}".split(".")
+    if len(whole_str) > 3:
+        last_three = whole_str[-3:]
+        rest = whole_str[:-3]
+        groups = []
+        while len(rest) > 2:
+            groups.insert(0, rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            groups.insert(0, rest)
+        whole_str = ",".join(groups) + "," + last_three
+    return f"{'-' if neg else ''}₹{whole_str}.{frac_str}"
+
+
 @app.context_processor
 def inject_shop_details():
     keys = ["shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone", "business_type"]
@@ -1269,7 +1307,19 @@ def get_revision_count(conn: sqlite3.Connection, entity_type: str, entity_id: in
 
 
 def ensure_invoice_pdf(kind: str, bill: Any, items: Any, revision_count: int = 0) -> Path:
-    return generate_invoice_pdf(kind, bill, items, get_shop_dict(), PDF_DIR, revision_count=revision_count)
+    qr_image_path = None
+    try:
+        qr_fn = str(bill["qr_image_filename_snapshot"] or "").strip() if "qr_image_filename_snapshot" in bill.keys() else ""
+        if qr_fn:
+            candidate = (UPI_QR_DIR / qr_fn).resolve()
+            if candidate.parent == UPI_QR_DIR.resolve() and candidate.is_file() and candidate.stat().st_size > 0:
+                qr_image_path = candidate
+    except Exception:
+        qr_image_path = None
+    return generate_invoice_pdf(
+        kind, bill, items, get_shop_dict(), PDF_DIR,
+        revision_count=revision_count, qr_image_path=qr_image_path,
+    )
 
 
 def get_whatsapp_deliveries(conn: sqlite3.Connection, entity_type: str, entity_id: int) -> list[sqlite3.Row]:
@@ -2101,9 +2151,99 @@ def tyres_list():
     )
 
 
+@app.route("/tyres/add-receive", methods=["GET", "POST"])
+def tyre_add_receive():
+    mode = (request.args.get("mode") or request.form.get("entry_mode") or "receive").strip().lower()
+    if mode not in ("new", "receive"):
+        mode = "receive"
+    if mode == "receive":
+        if request.method == "POST":
+            return _purchase_new_impl("tyre")
+        with db_conn() as conn:
+            parts = conn.execute(
+                "SELECT p.*, tp.manufacturer, tp.model, tp.tyre_size, tp.tube_type, tp.position "
+                "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+                "WHERE p.item_kind='tyre' ORDER BY p.brand, p.name"
+            ).fetchall()
+        return render_template("tyre_add_receive.html", mode="receive", parts=parts)
+
+    if request.method == "POST":
+        try:
+            with db_conn() as conn:
+                cleaned = _validate_tyre_payload(request.form, conn, tyre_id=None, require_qty=True)
+                uploaded_img = validate_and_save_tyre_image(request.files.get("product_image"), TYRE_IMAGES_DIR)
+                t_cfg_status = derive_tax_config_status(cleaned["tax_classification"], request.form.get("tax_config_status"))
+                cur = conn.execute(
+                    "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,selling_price_basis,tax_config_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        cleaned["part_no"], cleaned["name"], cleaned["brand"], cleaned["category"],
+                        cleaned["unit"], cleaned["purchase_price"], cleaned["sale_price"],
+                        cleaned["qty"], cleaned["min_qty"], "tyre", cleaned["gst_rate"],
+                        cleaned["hsn_code"], cleaned["tax_classification"], cleaned["price_basis"], t_cfg_status, now_text(), now_text(),
+                    ),
+                )
+                new_id = int(cur.lastrowid)
+                conn.execute(
+                    "INSERT INTO tyre_profiles(part_id,manufacturer,model,tyre_size,width,aspect_ratio,rim_diameter,vehicle_category,tube_type,position,ply_rating,load_index,speed_rating,batch_or_mfg_date,serial_no,price_basis,warranty_duration,warranty_notes,image_path,supplier_name,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        new_id, cleaned["manufacturer"], cleaned["model"], cleaned["tyre_size"],
+                        cleaned["width"], cleaned["aspect_ratio"], cleaned["rim_diameter"],
+                        cleaned["vehicle_category"], cleaned["tube_type"], cleaned["position"],
+                        cleaned["ply_rating"], cleaned["load_index"], cleaned["speed_rating"],
+                        cleaned["batch_or_mfg_date"], cleaned["serial_no"], cleaned["price_basis"],
+                        cleaned["warranty_duration"], cleaned["warranty_notes"], uploaded_img,
+                        cleaned["supplier_name"], cleaned["notes"],
+                    ),
+                )
+                if cleaned["qty"] > 0:
+                    sup_name = str(request.form.get("supplier_name", "") or "").strip()
+                    if sup_name:
+                        supplier = validate_label(sup_name, "Supplier name", required=True, max_length=100)
+                        phone = validate_mobile(request.form.get("supplier_phone", ""), "Supplier mobile")
+                        invoice_ref = request.form.get("supplier_invoice_no", "").strip()[:60]
+                        purchase_date = validate_iso_date(request.form.get("purchase_date", ""), "Purchase date", default_today=True)
+                        supplier_gstin = validate_gstin(request.form.get("supplier_gstin", ""))
+                        supplier_state = validate_indian_state(request.form.get("supplier_state", ""), "Supplier state")
+                        pgst = validate_gst_rate(request.form.get("purchase_gst_rate", "0"), "Taxable")
+                        phsn = validate_hsn_code(request.form.get("purchase_hsn", ""))
+                        shop_state = get_setting("shop_state", "Karnataka").strip() or "Karnataka"
+                        eff_sup_state = supplier_state or shop_state
+                        ptax = calculate_invoice_taxes(
+                            [{"part_id": new_id, "qty": cleaned["qty"], "rate": cleaned["purchase_price"], "gst_rate": pgst, "hsn_code": phsn, "tax_classification": "Taxable"}],
+                            is_gst_bill=(pgst > 0),
+                            price_basis="exclusive",
+                            shop_state=shop_state,
+                            place_of_supply=eff_sup_state,
+                            discount_mode="amount",
+                            discount_value=0,
+                            advance=0,
+                        )
+                        purchase_no = next_number("PUR", "purchases", "purchase_no")
+                        p_cur = conn.execute(
+                            "INSERT INTO purchases(purchase_no,purchase_date,supplier_name,supplier_phone,supplier_invoice_no,supplier_gstin,supplier_state,subtotal,taxable_total,cgst_total,sgst_total,igst_total,tax_total,grand_total,purchase_channel,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (purchase_no, purchase_date, supplier, phone, invoice_ref, supplier_gstin, supplier_state, ptax["subtotal"], ptax["taxable_total"], ptax["cgst_total"], ptax["sgst_total"], ptax["igst_total"], ptax["tax_total"], ptax["total"], "tyre", cleaned["notes"], now_text()),
+                        )
+                        pid_row = int(p_cur.lastrowid)
+                        ln = ptax["lines"][0]
+                        conn.execute(
+                            "INSERT INTO purchase_items(purchase_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,gst_rate,hsn_code,tax_classification,purchase_gst_rate,purchase_hsn,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (pid_row, new_id, cleaned["part_no"], cleaned["name"], cleaned["qty"], cleaned["purchase_price"], ln["gross_amount"], cleaned["gst_rate"], cleaned["hsn_code"], cleaned["tax_classification"], pgst, phsn or cleaned["hsn_code"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"]),
+                        )
+                        record_stock_movement(conn, new_id, "PURCHASE", purchase_no, cleaned["qty"], 0, cleaned["qty"], "Initial tyre stock received", purchase_date)
+                    else:
+                        record_stock_movement(conn, new_id, "OPENING", "OPENING", cleaned["qty"], 0, cleaned["qty"], "Tyre opening stock")
+            flash("Tyre model and stock saved successfully.", "success")
+            return redirect(url_for("tyres_list"))
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            flash(str(exc), "error")
+    return render_template("tyre_add_receive.html", mode="new", parts=[])
+
+
 @app.route("/tyres/new", methods=["GET", "POST"])
 @app.route("/tyres/<int:tyre_id>/edit", methods=["GET", "POST"])
 def tyre_form(tyre_id: int | None = None):
+    if tyre_id is None and request.method == "GET":
+        return redirect(url_for("tyre_add_receive", mode="new"))
     with db_conn() as conn:
         tyre = _fetch_tyre(conn, tyre_id) if tyre_id else None
     if tyre_id and not tyre:
@@ -2585,6 +2725,8 @@ def purchase_new():
 
 @app.route("/tyres/purchases/new", methods=["GET", "POST"])
 def tyre_purchase_new():
+    if request.method == "GET":
+        return redirect(url_for("tyre_add_receive", mode="receive"))
     return _purchase_new_impl("tyre")
 
 
@@ -2862,8 +3004,7 @@ def _sale_new_impl(channel: str = "general"):
                     record_stock_movement(conn, part_id, "SALE", invoice_no, -qty, before, after, "Sold to customer", sale_date)
                 bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
                 items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
-            if not bill["is_gst_bill"]:
-                ensure_invoice_pdf("sales", bill, items, revision_count=0)
+            ensure_invoice_pdf("sales", bill, items, revision_count=0)
             flash(f"Sales invoice {invoice_no} created. Stock deducted automatically.", "success")
             if get_setting("whatsapp_auto_send", "0") == "1" and whatsapp_consent and customer_phone:
                 wa_res = attempt_whatsapp_delivery(
@@ -3109,8 +3250,7 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                 prev_rev = get_revision_count(conn, "sales", sale_id)
                 rev_no = record_revision(conn, "sales", sale_id, invoice_no, old_snapshot, new_snapshot, float(bill["total"]), tax_res["total"])
 
-            if not updated_bill["is_gst_bill"]:
-                ensure_invoice_pdf("sales", updated_bill, updated_items, revision_count=rev_no)
+            ensure_invoice_pdf("sales", updated_bill, updated_items, revision_count=rev_no)
             if rev_no > prev_rev:
                 flash("Invoice updated successfully. PDF regenerated successfully.", "success")
             else:
@@ -3143,9 +3283,6 @@ def sales_pdf(sale_id: int):
         bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
         if not bill:
             abort(404)
-        if bill["is_gst_bill"]:
-            flash("GST Tax Invoice PDF generation is awaiting final approved GST PDF layout.", "info")
-            return redirect(url_for("sales_invoice", sale_id=sale_id))
         items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
         rev_count = get_revision_count(conn, "sales", sale_id)
     pdf_path = ensure_invoice_pdf("sales", bill, items, revision_count=rev_count)
@@ -3321,8 +3458,7 @@ def service_new():
                         )
                 bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
                 items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
-            if not bill["is_gst_bill"]:
-                ensure_invoice_pdf("service", bill, items, revision_count=0)
+            ensure_invoice_pdf("service", bill, items, revision_count=0)
             flash(f"Service invoice {invoice_no} created. Used parts have been deducted from stock.", "success")
             if get_setting("whatsapp_auto_send", "0") == "1" and whatsapp_consent and customer_phone:
                 wa_res = attempt_whatsapp_delivery(
@@ -3624,8 +3760,12 @@ def service_edit(service_id: int):
                 prev_rev = get_revision_count(conn, "service", service_id)
                 rev_no = record_revision(conn, "service", service_id, invoice_no, old_snapshot, new_snapshot, float(bill["total"]), tax_res["total"])
 
-            if not updated_bill["is_gst_bill"]:
-                ensure_invoice_pdf("service", updated_bill, updated_items, revision_count=rev_no)
+                linked_jc = conn.execute("SELECT id FROM job_cards WHERE linked_service_id=?", (service_id,)).fetchone()
+                linked_jc_bundle = _load_job_card_bundle(conn, linked_jc["id"]) if linked_jc else None
+
+            ensure_invoice_pdf("service", updated_bill, updated_items, revision_count=rev_no)
+            if linked_jc_bundle:
+                _ensure_job_card_pdf_for_bundle(linked_jc_bundle)
             if rev_no > prev_rev:
                 flash("Invoice updated successfully. PDF regenerated successfully.", "success")
             else:
@@ -3658,9 +3798,6 @@ def service_pdf(service_id: int):
         bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
         if not bill:
             abort(404)
-        if bill["is_gst_bill"]:
-            flash("GST Tax Invoice PDF generation is awaiting final approved GST PDF layout.", "info")
-            return redirect(url_for("service_invoice", service_id=service_id))
         items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
         rev_count = get_revision_count(conn, "service", service_id)
     pdf_path = ensure_invoice_pdf("service", bill, items, revision_count=rev_count)
@@ -4650,7 +4787,7 @@ def upi_qr_management():
                 "categories_list": cats,
                 "usage_count": int(used_sales) + int(used_svc),
             })
-    return render_template("upi_qr_management.html", profiles=enriched, categories=UPI_QR_CATEGORIES, defaults_map=defaults_map)
+    return render_template("upi_qr_management.html", profiles=enriched, categories=UPI_QR_CATEGORIES, defaults_map=defaults_map, cfg=get_upi_config())
 
 
 @app.post("/settings/upi-qr/new")
@@ -4891,7 +5028,7 @@ def upi_payment_settings():
                         old_path.unlink()
                 set_setting("upi_static_qr_filename", "")
                 flash("Static UPI QR image removed.", "success")
-                return redirect(url_for("upi_payment_settings"))
+                return redirect(url_for("upi_qr_management") + "#preferences")
 
             upi_enabled = request.form.get("upi_enabled") == "1"
             raw_vpa = request.form.get("upi_id", "").strip()
@@ -4919,11 +5056,12 @@ def upi_payment_settings():
             set_setting("upi_business_display_name", biz_name)
             set_setting("upi_static_qr_filename", static_fn)
             flash("UPI Payment Settings saved locally.", "success")
-            return redirect(url_for("upi_payment_settings"))
+            return redirect(url_for("upi_qr_management") + "#preferences")
         except (ValueError, OSError) as exc:
             flash(str(exc), "error")
+            return redirect(url_for("upi_qr_management") + "#preferences")
 
-    return render_template("upi_settings.html", cfg=get_upi_config())
+    return redirect(url_for("upi_qr_management") + "#preferences")
 
 
 @app.get("/settings/upi/static-qr")
@@ -5080,8 +5218,15 @@ def _load_job_card_bundle(conn: sqlite3.Connection, jc_id: int) -> dict[str, Any
     activity = conn.execute("SELECT * FROM job_card_activity_history WHERE job_card_id=? ORDER BY id DESC", (jc_id,)).fetchall()
     shares = conn.execute("SELECT * FROM job_card_document_sharing WHERE job_card_id=? ORDER BY id DESC", (jc_id,)).fetchall()
     linked_service = None
+    linked_service_items = []
     if jc["linked_service_id"]:
         linked_service = conn.execute("SELECT * FROM services WHERE id=?", (jc["linked_service_id"],)).fetchone()
+        linked_service_items = conn.execute(
+            "SELECT si.*, COALESCE(p.part_no, '') AS part_no "
+            "FROM service_items si LEFT JOIN parts p ON p.id=si.part_id "
+            "WHERE si.service_id=? ORDER BY si.id",
+            (jc["linked_service_id"],),
+        ).fetchall()
     history = get_vehicle_repair_history(conn, jc["registration_no"], exclude_service_id=jc["linked_service_id"])
     return {
         "jc": jc,
@@ -5093,6 +5238,7 @@ def _load_job_card_bundle(conn: sqlite3.Connection, jc_id: int) -> dict[str, Any
         "activity": activity,
         "shares": shares,
         "linked_service": linked_service,
+        "linked_service_items": linked_service_items,
         "repair_history": history,
     }
 
@@ -5109,6 +5255,8 @@ def _ensure_job_card_pdf_for_bundle(bundle: dict[str, Any]) -> Path:
         get_shop_dict(),
         get_jc_settings(),
         JOB_CARDS_DIR,
+        linked_service=bundle.get("linked_service"),
+        linked_service_items=bundle.get("linked_service_items") or [],
     )
 
 
@@ -5588,6 +5736,35 @@ def job_card_delivery_page(jc_id: int):
                     "ON CONFLICT(job_card_id) DO UPDATE SET actual_delivery_date=excluded.actual_delivery_date,actual_delivery_time=excluded.actual_delivery_time,"
                     "delivery_feedback=excluded.delivery_feedback,supervisor_name=excluded.supervisor_name,customer_acknowledged=excluded.customer_acknowledged,recorded_at=excluded.recorded_at",
                     (jc_id, actual_date, actual_time, feedback, sup_name, ack, ts),
+                )
+                final_washing = str(request.form.get("final_washing", "") or "").strip()[:40]
+                final_oil_change = str(request.form.get("final_oil_change", "") or "").strip()[:40]
+                final_jobs_listed = str(request.form.get("final_jobs_listed", "") or "").strip()[:40]
+                final_pending = str(request.form.get("final_pending", "") or "").strip()[:120]
+                final_advice = str(request.form.get("final_advice", "") or "").strip()[:200]
+                ok_for_delivery = 1 if request.form.get("ok_for_delivery") == "1" else 0
+                out_descs = request.form.getlist("outside_job_desc")
+                out_amts = request.form.getlist("outside_job_amount")
+                outside_jobs = []
+                for od, oa in zip(out_descs, out_amts):
+                    if str(od or "").strip():
+                        outside_jobs.append({"description": str(od).strip()[:120], "labour": round(float(oa or 0), 2)})
+                def _opt_float(key: str) -> float | None:
+                    raw = str(request.form.get(key, "") or "").strip()
+                    return round(float(raw), 2) if raw != "" else None
+                est_l = _opt_float("est_labour")
+                est_p = _opt_float("est_parts")
+                est_c = _opt_float("est_consumables")
+                est_t = _opt_float("est_total")
+                if est_t is None and any(v is not None for v in (est_l, est_p, est_c)):
+                    est_t = round((est_l or 0.0) + (est_p or 0.0) + (est_c or 0.0), 2)
+                conn.execute(
+                    "UPDATE job_cards SET final_washing=?,final_oil_change=?,final_jobs_listed=?,final_pending=?,final_advice=?,"
+                    "ok_for_delivery=?,outside_jobs_json=?,est_labour=?,est_parts=?,est_consumables=?,est_total=?,updated_at=? WHERE id=?",
+                    (
+                        final_washing, final_oil_change, final_jobs_listed, final_pending, final_advice,
+                        ok_for_delivery, json.dumps(outside_jobs), est_l, est_p, est_c, est_t, ts, jc_id,
+                    ),
                 )
                 if mark_delivered:
                     prev = jc["status"]

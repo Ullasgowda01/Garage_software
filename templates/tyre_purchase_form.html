@@ -69,8 +69,8 @@
             </select></td>
             <td class="available-cell">—</td>
             <td><input name="qty" type="number" min="1" max="999999" step="1" value="{{ item.qty|int }}" required inputmode="numeric" aria-label="Quantity received"></td>
-            <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(item.rate) }}" data-edited="1" required inputmode="decimal" aria-label="Purchase rate"></td>
-            <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="0.01" value="{{ '%.2f'|format(item.purchase_gst_rate if item.purchase_gst_rate is defined else 0) }}" style="max-width:75px" aria-label="Purchase GST %"></td>
+            <td><input name="rate" type="number" min="0" max="100000000" step="any" value="{{ '%.2f'|format(item.rate) }}" data-edited="1" required inputmode="decimal" aria-label="Purchase rate"></td>
+            <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="any" value="{{ '%.2f'|format(item.purchase_gst_rate if item.purchase_gst_rate is defined else 0) }}" style="max-width:75px" aria-label="Purchase GST %"></td>
             <td><input name="purchase_hsn" maxlength="12" value="{{ item.purchase_hsn if item.purchase_hsn is defined else '' }}" style="max-width:95px" placeholder="HSN"></td>
             <td class="line-total">₹{{ '%.2f'|format(item.amount) }}</td>
             <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
@@ -87,8 +87,8 @@
             </select></td>
             <td class="available-cell">—</td>
             <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity received"></td>
-            <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Purchase rate"></td>
-            <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="0.01" value="0" style="max-width:75px" aria-label="Purchase GST %"></td>
+            <td><input name="rate" type="number" min="0" max="100000000" step="any" value="0" required inputmode="decimal" aria-label="Purchase rate"></td>
+            <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="any" value="0" style="max-width:75px" aria-label="Purchase GST %"></td>
             <td><input name="purchase_hsn" maxlength="12" value="" style="max-width:95px" placeholder="HSN"></td>
             <td class="line-total">₹0.00</td>
             <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
@@ -125,8 +125,8 @@
     </select></td>
     <td class="available-cell">—</td>
     <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity received"></td>
-    <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Purchase rate"></td>
-    <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="0.01" value="0" style="max-width:75px" aria-label="Purchase GST %"></td>
+    <td><input name="rate" type="number" min="0" max="100000000" step="any" value="0" required inputmode="decimal" aria-label="Purchase rate"></td>
+    <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="any" value="0" style="max-width:75px" aria-label="Purchase GST %"></td>
     <td><input name="purchase_hsn" maxlength="12" value="" style="max-width:95px" placeholder="HSN"></td>
     <td class="line-total">₹0.00</td>
     <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
@@ -153,14 +153,14 @@
             <option value="Tube / Tubeless">Tube / Tubeless</option>
           </select></label>
         <label>Vehicle category <input name="vehicle_category" maxlength="40" placeholder="e.g. Scooter / Motorcycle"></label>
-        <label>Purchase rate (₹) <input name="purchase_price" type="number" min="0" max="100000000" step="0.01" value="0" required></label>
-        <label>Selling price (₹) <input name="sale_price" type="number" min="0" max="100000000" step="0.01" value="0" required></label>
+        <label>Purchase rate (₹) <input name="purchase_price" type="number" min="0" max="100000000" step="any" value="0" required></label>
+        <label>Selling price (₹) <input name="sale_price" type="number" min="0" max="100000000" step="any" value="0" required></label>
         <label>Tax classification <select name="tax_classification">
             {% for tc in tax_classifications %}
             <option value="{{ tc }}" {% if tc == 'Taxable' %}selected{% endif %}>{{ tc }}</option>
             {% endfor %}
           </select></label>
-        <label>GST percentage (%) <input name="gst_rate" type="number" min="0" max="100" step="0.01" value="0" list="gst-rate-options" placeholder="0, 5, 12, 18, 28"></label>
+        <label>GST percentage (%) <input name="gst_rate" type="number" min="0" max="100" step="any" value="0" list="gst-rate-options" placeholder="0, 5, 12, 18, 28"></label>
         <label>HSN code (optional) <input name="hsn_code" maxlength="12" pattern="[A-Za-z0-9]{2,12}" placeholder="e.g. 40114010"></label>
       </div>
       <datalist id="gst-rate-options">{% for r in gst_rates %}<option value="{{ '%g'|format(r) }}">{% endfor %}</datalist>

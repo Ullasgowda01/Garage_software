@@ -442,4 +442,41 @@
     select?.addEventListener("change", renderQrPreview);
     renderQrPreview();
   });
+
+  // Shared numeric input handler: every number input increments/decrements by exactly 1
+  // while preserving manual decimal entry and respecting min/max constraints.
+  function stepNumericInputByOne(input, delta) {
+    if (!input || input.disabled || input.readOnly) return;
+    const raw = String(input.value || "").trim();
+    const current = raw === "" ? 0 : Number(raw);
+    const base = Number.isFinite(current) ? current : 0;
+    let next = base + delta;
+    const minAttr = input.getAttribute("min");
+    const maxAttr = input.getAttribute("max");
+    if (minAttr !== null && minAttr !== "") {
+      const minVal = Number(minAttr);
+      if (Number.isFinite(minVal) && next < minVal) next = minVal;
+    }
+    if (maxAttr !== null && maxAttr !== "") {
+      const maxVal = Number(maxAttr);
+      if (Number.isFinite(maxVal) && next > maxVal) next = maxVal;
+    }
+    // Avoid IEEE-754 trailing noise while keeping existing decimal places
+    const decimals = (raw.split(".")[1] || "").length;
+    input.value = decimals > 0 ? next.toFixed(Math.min(decimals, 4)) : String(Math.round(next));
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  document.addEventListener("keydown", (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement) || target.type !== "number") return;
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      stepNumericInputByOne(target, 1);
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      stepNumericInputByOne(target, -1);
+    }
+  });
 })();

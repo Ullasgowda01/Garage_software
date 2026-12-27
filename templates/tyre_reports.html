@@ -12,17 +12,23 @@
   </div>
 </div>
 
-<form class="search-toolbar" method="get">
+<form class="panel report-filter" method="get">
   <label>From <input type="date" name="from" value="{{ start }}"></label>
   <label>To <input type="date" name="to" value="{{ end }}"></label>
-  <button class="btn btn-outline" type="submit">Filter</button>
+  <button class="btn btn-primary" type="submit">Filter</button>
 </form>
 
 <div class="metrics-grid">
-  <div class="metric-card"><span>Tyre sales</span><strong>₹{{ '%.2f'|format(sales_total) }}</strong><small>{{ start }} to {{ end }}</small></div>
-  <div class="metric-card"><span>Tyres in service bills</span><strong>₹{{ '%.2f'|format(service_tyre_total) }}</strong><small>{{ start }} to {{ end }}</small></div>
-  <div class="metric-card"><span>Tyre purchases</span><strong>₹{{ '%.2f'|format(purchase_total) }}</strong><small>{{ start }} to {{ end }}</small></div>
-  <div class="metric-card"><span>Tyre stock valuation</span><strong>₹{{ '%.2f'|format(stock_summary.v) }}</strong><small>{{ stock_summary.n }} SKUs · {{ stock_summary.low }} low · {{ stock_summary.out_cnt }} out</small></div>
+  <div class="metric-card"><span>Tyre sales</span><strong>{{ sales_total|inr }}</strong><small>{{ start }} to {{ end }}</small></div>
+  <div class="metric-card"><span>Tyres in service bills</span><strong>{{ service_tyre_total|inr }}</strong><small>{{ start }} to {{ end }}</small></div>
+  <div class="metric-card"><span>Tyre purchases</span><strong>{{ purchase_total|inr }}</strong><small>{{ start }} to {{ end }}</small></div>
+  <div class="metric-card"><span>Tyre stock valuation</span><strong>{{ stock_summary.v|inr }}</strong><small>At purchase cost</small></div>
+</div>
+
+<div class="metrics-grid" style="margin-top:4px">
+  <div class="metric-card"><span>SKU count</span><strong>{{ stock_summary.n }}</strong><small>Active tyre models</small></div>
+  <div class="metric-card"><span>Low-stock count</span><strong>{{ stock_summary.low }}</strong><small><a class="text-link" href="{{ url_for('tyres_list', stock_status='low') }}">View low stock</a></small></div>
+  <div class="metric-card"><span>Out-of-stock count</span><strong>{{ stock_summary.out_cnt }}</strong><small><a class="text-link" href="{{ url_for('tyres_list', stock_status='out') }}">View out of stock</a></small></div>
 </div>
 
 <div class="two-column" style="margin-top:18px">
@@ -31,10 +37,10 @@
     {% if daily_sales %}
     <div class="table-wrap"><table><thead><tr><th>Date</th><th>Bills</th><th>Units</th><th>Total</th></tr></thead><tbody>
       {% for d in daily_sales %}
-      <tr><td>{{ d.sale_date }}</td><td>{{ d.bill_count }}</td><td>{{ '%.3g'|format(d.units) }}</td><td>₹{{ '%.2f'|format(d.total) }}</td></tr>
+      <tr><td>{{ d.sale_date }}</td><td>{{ d.bill_count }}</td><td>{{ '%.3g'|format(d.units) }}</td><td>{{ d.total|inr }}</td></tr>
       {% endfor %}
     </tbody></table></div>
-    {% else %}<div class="empty-state"><span>₹</span><b>No daily tyre sales in this period</b></div>{% endif %}
+    {% else %}<div class="empty-state compact"><span>₹</span><b>No daily tyre sales in this period</b><small>Sales containing tyres will appear here.</small></div>{% endif %}
   </div>
 
   <div class="panel">
@@ -42,17 +48,17 @@
     {% if brand_sales or size_sales %}
     <div class="table-wrap"><table><thead><tr><th>Brand</th><th>Units</th><th>Sales</th></tr></thead><tbody>
       {% for b in brand_sales %}
-      <tr><td><b>{{ b.brand_name }}</b></td><td>{{ '%.3g'|format(b.units) }}</td><td>₹{{ '%.2f'|format(b.total) }}</td></tr>
+      <tr><td><b>{{ b.brand_name }}</b></td><td>{{ '%.3g'|format(b.units) }}</td><td>{{ b.total|inr }}</td></tr>
       {% endfor %}
     </tbody></table></div>
     {% if size_sales %}
     <div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Tyre Size</th><th>Units</th><th>Sales</th></tr></thead><tbody>
       {% for sz in size_sales %}
-      <tr><td><b>{{ sz.size_name }}</b></td><td>{{ '%.3g'|format(sz.units) }}</td><td>₹{{ '%.2f'|format(sz.total) }}</td></tr>
+      <tr><td><b>{{ sz.size_name }}</b></td><td>{{ '%.3g'|format(sz.units) }}</td><td>{{ sz.total|inr }}</td></tr>
       {% endfor %}
     </tbody></table></div>
     {% endif %}
-    {% else %}<div class="empty-state"><span>▥</span><b>No brand/size sales in this period</b></div>{% endif %}
+    {% else %}<div class="empty-state compact"><span>▥</span><b>No brand/size sales in this period</b><small>Brand and size breakdown updates automatically on tyre sales.</small></div>{% endif %}
   </div>
 </div>
 
@@ -65,7 +71,7 @@
       <tr><td><b>{{ t.brand or t.name }} {{ t.model or '' }}</b><small class="cell-sub">{{ t.part_no }}</small></td><td>{{ t.tyre_size or '—' }}</td><td><span class="stock-pill low">{{ '%.3g'|format(t.qty) }}</span></td><td>{{ '%.3g'|format(t.min_qty) }}</td></tr>
       {% endfor %}
     </tbody></table></div>
-    {% else %}<div class="empty-state"><span>◎</span><b>No low-stock tyres</b></div>{% endif %}
+    {% else %}<div class="empty-state compact"><span>◎</span><b>No low-stock tyres</b><small>All tyre models are above minimum stock.</small></div>{% endif %}
   </div>
 
   <div class="panel">
@@ -73,10 +79,10 @@
     {% if out_of_stock_rows %}
     <div class="table-wrap"><table><thead><tr><th>Tyre</th><th>Size</th><th>Stock</th><th></th></tr></thead><tbody>
       {% for t in out_of_stock_rows %}
-      <tr><td><b>{{ t.brand or t.name }} {{ t.model or '' }}</b><small class="cell-sub">{{ t.part_no }}</small></td><td>{{ t.tyre_size or '—' }}</td><td><span class="stock-pill low">0</span></td><td><a class="table-action" href="{{ url_for('tyre_purchase_new') }}">Restock</a></td></tr>
+      <tr><td><b>{{ t.brand or t.name }} {{ t.model or '' }}</b><small class="cell-sub">{{ t.part_no }}</small></td><td>{{ t.tyre_size or '—' }}</td><td><span class="stock-pill low">0</span></td><td><a class="table-action" href="{{ url_for('tyre_add_receive', mode='receive') }}">Restock</a></td></tr>
       {% endfor %}
     </tbody></table></div>
-    {% else %}<div class="empty-state"><span>◎</span><b>No out-of-stock tyres</b></div>{% endif %}
+    {% else %}<div class="empty-state compact"><span>◎</span><b>No out-of-stock tyres</b><small>Every tyre model currently has stock.</small></div>{% endif %}
   </div>
 </div>
 
@@ -86,10 +92,10 @@
     {% if sales_rows %}
     <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Total</th></tr></thead><tbody>
       {% for s in sales_rows %}
-      <tr><td><a class="text-link" href="{{ url_for('sales_invoice', sale_id=s.id) }}">{{ s.invoice_no }}</a></td><td>{{ s.sale_date }}</td><td>{{ s.customer_name or 'Walk-in' }}</td><td>₹{{ '%.2f'|format(s.total) }}</td></tr>
+      <tr><td><a class="text-link" href="{{ url_for('sales_invoice', sale_id=s.id) }}">{{ s.invoice_no }}</a></td><td>{{ s.sale_date }}</td><td>{{ s.customer_name or 'Walk-in' }}</td><td>{{ s.total|inr }}</td></tr>
       {% endfor %}
     </tbody></table></div>
-    {% else %}<div class="empty-state"><span>₹</span><b>No tyre sales in this period</b></div>{% endif %}
+    {% else %}<div class="empty-state compact"><span>₹</span><b>No tyre sales in this period</b><small>Adjust the date filter above to view earlier sales.</small></div>{% endif %}
   </div>
 
   <div class="panel">
@@ -97,10 +103,10 @@
     {% if purchase_rows %}
     <div class="table-wrap"><table><thead><tr><th>Purchase #</th><th>Date</th><th>Supplier</th><th>Total</th></tr></thead><tbody>
       {% for p in purchase_rows %}
-      <tr><td><a class="text-link" href="{{ url_for('tyre_purchase_edit', purchase_id=p.id) }}">{{ p.purchase_no }}</a></td><td>{{ p.purchase_date }}</td><td>{{ p.supplier_name }}</td><td>₹{{ '%.2f'|format(p.grand_total or p.subtotal) }}</td></tr>
+      <tr><td><a class="text-link" href="{{ url_for('tyre_purchase_edit', purchase_id=p.id) }}">{{ p.purchase_no }}</a></td><td>{{ p.purchase_date }}</td><td>{{ p.supplier_name }}</td><td>{{ (p.grand_total or p.subtotal)|inr }}</td></tr>
       {% endfor %}
     </tbody></table></div>
-    {% else %}<div class="empty-state"><span>⇧</span><b>No tyre purchases in this period</b></div>{% endif %}
+    {% else %}<div class="empty-state compact"><span>⇧</span><b>No tyre purchases in this period</b><small>Receive tyre stock to record purchases.</small></div>{% endif %}
   </div>
 </div>
 {% endblock %}

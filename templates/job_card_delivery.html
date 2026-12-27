@@ -19,6 +19,16 @@
     <label>Actual Delivery Time <input name="actual_delivery_time" value="{{ delivery.actual_delivery_time if delivery else default_time }}" maxlength="20"></label>
     <label>Team Supervisor Name <input name="supervisor_name" value="{{ delivery.supervisor_name if delivery else jc.supervisor_name }}" maxlength="60"></label>
     <label>Delivery Feedback <input name="delivery_feedback" value="{{ delivery.delivery_feedback if delivery else '' }}" maxlength="300" placeholder="Customer feedback / remarks"></label>
+    <label>Washing Status <input name="final_washing" value="{{ jc.final_washing or '' }}" maxlength="40" placeholder="e.g. Done / Not Required"></label>
+    <label>Oil Change Status <input name="final_oil_change" value="{{ jc.final_oil_change or '' }}" maxlength="40" placeholder="e.g. Done / Top-up"></label>
+    <label>Jobs as Listed <input name="final_jobs_listed" value="{{ jc.final_jobs_listed or '' }}" maxlength="40" placeholder="e.g. Completed"></label>
+    <label>Pending Jobs (if any) <input name="final_pending" value="{{ jc.final_pending or '' }}" maxlength="120" placeholder="Leave blank if none"></label>
+    <label class="span-2">Advice to Customer <input name="final_advice" value="{{ jc.final_advice or '' }}" maxlength="200" placeholder="Optional service advice"></label>
+    <label>Estimate · Labour (₹) <input name="est_labour" type="number" step="any" min="0" value="{{ '%.2f'|format(jc.est_labour) if jc.est_labour is not none else '' }}" placeholder="Optional"></label>
+    <label>Estimate · Parts (₹) <input name="est_parts" type="number" step="any" min="0" value="{{ '%.2f'|format(jc.est_parts) if jc.est_parts is not none else '' }}" placeholder="Optional"></label>
+    <label>Estimate · Consumables (₹) <input name="est_consumables" type="number" step="any" min="0" value="{{ '%.2f'|format(jc.est_consumables) if jc.est_consumables is not none else '' }}" placeholder="Optional"></label>
+    <label>Estimate · Total (₹) <input name="est_total" type="number" step="any" min="0" value="{{ '%.2f'|format(jc.est_total) if jc.est_total is not none else '' }}" placeholder="Auto-summed if blank"></label>
+    <label class="checkbox-label span-2"><input type="checkbox" name="ok_for_delivery" value="1" {% if jc.ok_for_delivery %}checked{% endif %}><span><b>OK for Delivery</b> (Supervisor final inspection passed)</span></label>
     <label class="checkbox-label span-2"><input type="checkbox" name="customer_acknowledged" value="1" {% if delivery and delivery.customer_acknowledged %}checked{% endif %}><span>Customer confirmed receipt of serviced motorcycle and replaced parts (if any)</span></label>
     <label class="checkbox-label span-2"><input type="checkbox" name="mark_delivered" value="1" {% if jc.status == 'Delivered' %}checked{% endif %}><span>Explicitly mark Job Card status as <b>Delivered</b></span></label>
   </div>

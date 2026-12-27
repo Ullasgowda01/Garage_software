@@ -1,4 +1,4 @@
-"""One-page A4 portrait Quick Service Job Card PDF generator for SWARNA GOWRI AUTO WORLD."""
+"""Two-page A4 portrait Quick Service Job Card PDF generator for SWARNA GOWRI AUTO WORLD."""
 from __future__ import annotations
 
 import json
@@ -13,6 +13,31 @@ try:
 except Exception:
     def get_resource_root() -> Path:
         return Path(__file__).resolve().parent
+
+WATERMARK_WIDTH_MM = 165.0
+WATERMARK_ASPECT_HEIGHT_OVER_WIDTH = 424.0 / 723.0
+
+
+def _branding_asset(filename: str) -> Path | None:
+    candidate = get_resource_root() / "static" / "images" / filename
+    return candidate if candidate.exists() else None
+
+
+class _BrandedJobCardPDF(FPDF):
+    """FPDF subclass that renders the subtle faded background watermark on every page."""
+
+    def __init__(self, watermark_path: Path | None = None, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._watermark_path = watermark_path
+
+    def header(self) -> None:
+        if not self._watermark_path or not self._watermark_path.exists():
+            return
+        wm_w = min(WATERMARK_WIDTH_MM, self.w - 24.0)
+        wm_h = wm_w * WATERMARK_ASPECT_HEIGHT_OVER_WIDTH
+        x = (self.w - wm_w) / 2.0
+        y = (self.h - wm_h) / 2.0
+        self.image(str(self._watermark_path), x=x, y=y, w=wm_w, h=wm_h)
 
 
 def _safe(text: Any) -> str:
@@ -78,6 +103,26 @@ def _clip_line(pdf: FPDF, text: str, max_w: float) -> str:
     return (s + "..") if s else ""
 
 
+def _fmt_money(val: Any) -> str:
+    try:
+        amount = float(val or 0)
+    except (TypeError, ValueError):
+        amount = 0.0
+    neg = amount < 0
+    whole_str, frac_str = f"{abs(amount):.2f}".split(".")
+    if len(whole_str) > 3:
+        last_three = whole_str[-3:]
+        rest = whole_str[:-3]
+        groups = []
+        while len(rest) > 2:
+            groups.insert(0, rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            groups.insert(0, rest)
+        whole_str = ",".join(groups) + "," + last_three
+    return f"{'-' if neg else ''}Rs. {whole_str}.{frac_str}"
+
+
 def generate_job_card_pdf(
     job_card: Mapping[str, Any],
     standard_jobs: Sequence[Mapping[str, Any]],
@@ -89,9 +134,13 @@ def generate_job_card_pdf(
     shop: Mapping[str, Any],
     jc_settings: Mapping[str, str],
     out_dir: Path,
+    linked_service: Mapping[str, Any] | None = None,
+    linked_service_items: Sequence[Mapping[str, Any]] | None = None,
 ) -> Path:
     """
-    Generate an exact one-page A4 portrait (210mm x 297mm) printable Quick Service Job Card PDF.
+    Generate a two-page A4 portrait (210mm x 297mm) printable Quick Service Job Card PDF.
+    Page 1: Intake, Checklist, Inspection, Damages, Delivery Feedback & Customer Retention Slip.
+    Page 2: Service Job Card - Final Inspection Report (with continuation pages if parts overflow).
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     job_card = dict(job_card)
@@ -101,10 +150,13 @@ def generate_job_card_pdf(
     damages = [dict(r) for r in damages]
     repair_history = [dict(r) for r in repair_history]
     delivery = dict(delivery) if delivery else {}
+    linked_service = dict(linked_service) if linked_service else None
+    linked_parts = [d for d in (dict(it) for it in (linked_service_items or [])) if str(d.get("item_type") or "part") == "part"]
     jc_num = int(job_card["job_card_number"])
     out_path = out_dir / f"JobCard_{jc_num}.pdf"
 
-    pdf = FPDF(orientation="P", unit="mm", format="A4")
+    watermark_path = _branding_asset("bill_background_faded.jpg")
+    pdf = _BrandedJobCardPDF(watermark_path=watermark_path, orientation="P", unit="mm", format="A4")
     pdf.set_auto_page_break(auto=False)
     pdf.set_margins(8, 7, 8)
     pdf.add_page()
@@ -528,6 +580,282 @@ def generate_job_card_pdf(
     pdf.set_xy(L + 2, y9 + 15.5)
     pdf.set_font("Helvetica", "B", 6.8)
     pdf.cell(W - 4, 4.0, _clip_line(pdf, f"Workshop Contact: {phones}", W - 5))
+
+    # ══════════════════════════════════════════════════════════════════════════
+    # PAGE 2: SERVICE JOB CARD - FINAL INSPECTION REPORT
+    # ══════════════════════════════════════════════════════════════════════════
+    pdf.add_page()
+    pdf.set_draw_color(30, 30, 30)
+    pdf.set_text_color(20, 20, 20)
+    pdf.set_line_width(0.22)
+
+    # Top header banner
+    pdf.set_fill_color(23, 77, 165)
+    pdf.rect(L, 8.0, W, 9.0, style="F")
+    pdf.set_xy(L + 3, 9.6)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(125, 5.5, "SERVICE JOB CARD - FINAL INSPECTION REPORT")
+    pdf.set_font("Helvetica", "B", 8.5)
+    pdf.cell(W - 131, 5.5, f"Job Card No: {jc_num}   |   Date: {_fmt_date(job_card.get('job_card_date'))}", align="R")
+
+    pdf.set_text_color(20, 20, 20)
+    pdf.rect(L, 17.0, W, 8.5, style="D")
+    pdf.set_xy(L + 2, 18.2)
+    pdf.set_font("Helvetica", "B", 7.5)
+    pdf.cell(52, 5.5, _clip_line(pdf, f"Customer: {job_card.get('customer_name', '')}", 51))
+    pdf.cell(40, 5.5, _clip_line(pdf, f"Reg. No: {job_card.get('registration_no', '')}", 39))
+    pdf.cell(52, 5.5, _clip_line(pdf, f"Model: {job_card.get('vehicle_model', '')}", 51))
+    inv_ref = linked_service.get("invoice_no", "") if linked_service else "Not Yet Billed"
+    pdf.cell(W - 148, 5.5, _clip_line(pdf, f"Service Bill: {inv_ref}", W - 149), align="R")
+
+    # Section 1: Final Inspection Status
+    y_s1 = 28.0
+    pdf.set_fill_color(240, 242, 245)
+    pdf.rect(L, y_s1, W, 5.0, style="DF")
+    pdf.set_xy(L + 2, y_s1 + 0.8)
+    pdf.set_font("Helvetica", "B", 8)
+    pdf.cell(W - 4, 3.5, "1. FINAL INSPECTION STATUS")
+
+    s1_cols = [
+        ("Job", 20.0),
+        ("Washing", 26.0),
+        ("Oil Change", 28.0),
+        ("Jobs as Listed", 32.0),
+        ("Pending (if any)", 42.0),
+        ("Advice to Customer", W - 148.0),
+    ]
+    y_s1_hdr = y_s1 + 5.0
+    cx = L
+    pdf.set_font("Helvetica", "B", 7.2)
+    for title, cw in s1_cols:
+        pdf.rect(cx, y_s1_hdr, cw, 5.5, style="D")
+        pdf.set_xy(cx + 1, y_s1_hdr + 1.0)
+        pdf.cell(cw - 2, 3.5, title, align="C")
+        cx += cw
+
+    y_s1_row = y_s1_hdr + 5.5
+    s1_vals = [
+        "Status",
+        str(job_card.get("final_washing") or ""),
+        str(job_card.get("final_oil_change") or ""),
+        str(job_card.get("final_jobs_listed") or ""),
+        str(job_card.get("final_pending") or ""),
+        str(job_card.get("final_advice") or ""),
+    ]
+    cx = L
+    pdf.set_font("Helvetica", "", 7.2)
+    for val, (_, cw) in zip(s1_vals, s1_cols):
+        pdf.rect(cx, y_s1_row, cw, 8.0, style="D")
+        pdf.set_xy(cx + 1.2, y_s1_row + 1.2)
+        pdf.multi_cell(cw - 2.4, 3.0, _clip_line(pdf, val, cw - 3))
+        cx += cw
+
+    # Section 2: Parts Replaced (from linked saved Service Bill)
+    y_s2 = y_s1_row + 10.5
+    pdf.set_fill_color(240, 242, 245)
+    pdf.rect(L, y_s2, W, 5.0, style="DF")
+    pdf.set_xy(L + 2, y_s2 + 0.8)
+    pdf.set_font("Helvetica", "B", 8)
+    pdf.cell(120, 3.5, "2. PARTS REPLACED (FROM LINKED SERVICE BILL)")
+    if not linked_service:
+        pdf.set_font("Helvetica", "I", 7.2)
+        pdf.cell(W - 124, 3.5, "No Service Bill linked yet", align="R")
+
+    p_cols = [
+        ("Sl.", 10.0, "C"),
+        ("Job", 18.0, "C"),
+        ("Part No.", 30.0, "L"),
+        ("Part Name", 66.0, "L"),
+        ("Qty.", 16.0, "R"),
+        ("Amount", 26.0, "R"),
+        ("Supervisor Sign", W - 166.0, "C"),
+    ]
+
+    def _draw_parts_header(y_pos: float) -> float:
+        pdf.set_fill_color(232, 238, 248)
+        px = L
+        pdf.set_font("Helvetica", "B", 7.2)
+        for title, cw, al in p_cols:
+            pdf.rect(px, y_pos, cw, 5.5, style="DF")
+            pdf.set_xy(px + 1, y_pos + 1.0)
+            pdf.cell(cw - 2, 3.5, title, align=al)
+            px += cw
+        return y_pos + 5.5
+
+    y_cur = _draw_parts_header(y_s2 + 5.0)
+    row_h = 5.6
+    # Ensure at least 10 readable rows on Page 2, and continue to Page 3+ if parts exceed Page 2 capacity
+    total_rows_to_draw = max(10, len(linked_parts))
+    max_y_page2 = 198.0  # Leaves room for Sections 3..7 on Page 2
+    max_y_cont = 278.0
+
+    for idx in range(total_rows_to_draw):
+        limit_y = max_y_page2 if pdf.page_no() == 2 else max_y_cont
+        if y_cur + row_h > limit_y:
+            pdf.add_page()
+            pdf.set_xy(L, 9.0)
+            pdf.set_font("Helvetica", "B", 8.5)
+            pdf.cell(W, 5.0, f"JOB CARD #{jc_num} - PARTS REPLACED (CONTINUED)")
+            y_cur = _draw_parts_header(15.0)
+
+        item = linked_parts[idx] if idx < len(linked_parts) else None
+        px = L
+        pdf.set_font("Helvetica", "", 7.2)
+        if item:
+            qty_val = float(item.get("qty") or 0)
+            qty_str = str(int(qty_val)) if qty_val.is_integer() else f"{qty_val:.3g}"
+            amt_val = item.get("line_total") if item.get("line_total") is not None else item.get("amount")
+            row_vals = [
+                str(idx + 1),
+                "",
+                str(item.get("part_no") or "-"),
+                str(item.get("item_name") or ""),
+                qty_str,
+                _fmt_money(amt_val),
+                "",
+            ]
+        else:
+            row_vals = [str(idx + 1) if idx < 10 and not linked_parts else "", "", "", "", "", "", ""]
+
+        for val, (_, cw, al) in zip(row_vals, p_cols):
+            pdf.rect(px, y_cur, cw, row_h, style="D")
+            pdf.set_xy(px + 1, y_cur + 1.0)
+            pdf.cell(cw - 2, 3.6, _clip_line(pdf, val, cw - 2.5), align=al)
+            px += cw
+        y_cur += row_h
+
+    # If parts overflowed onto a continuation page and left little room, start a clean footer page only if needed
+    if pdf.page_no() > 2 and y_cur > 205.0:
+        pdf.add_page()
+        y_cur = 12.0
+    elif pdf.page_no() == 2:
+        y_cur = max(y_cur + 3.0, 198.0)
+    else:
+        y_cur += 4.0
+
+    # Section 3 (Outside Jobs) + Section 5 (Cost Summary) side by side
+    left_w = 102.0
+    right_x = L + left_w + 4.0
+    right_w = W - left_w - 4.0
+
+    pdf.set_fill_color(240, 242, 245)
+    pdf.rect(L, y_cur, left_w, 5.0, style="DF")
+    pdf.set_xy(L + 2, y_cur + 0.8)
+    pdf.set_font("Helvetica", "B", 7.8)
+    pdf.cell(left_w - 4, 3.5, "3. OUTSIDE JOBS")
+
+    pdf.rect(right_x, y_cur, right_w, 5.0, style="DF")
+    pdf.set_xy(right_x + 2, y_cur + 0.8)
+    pdf.cell(right_w - 4, 3.5, "5. COST SUMMARY (LINKED SERVICE BILL)")
+
+    y_sec = y_cur + 5.0
+    try:
+        outside_jobs = json.loads(job_card.get("outside_jobs_json") or "[]")
+    except Exception:
+        outside_jobs = []
+    # Outside jobs table header + 4 rows
+    pdf.set_font("Helvetica", "B", 7.0)
+    pdf.rect(L, y_sec, 74.0, 5.0, style="D")
+    pdf.set_xy(L + 1.5, y_sec + 0.8)
+    pdf.cell(71.0, 3.4, "Job Description")
+    pdf.rect(L + 74.0, y_sec, left_w - 74.0, 5.0, style="D")
+    pdf.set_xy(L + 75.0, y_sec + 0.8)
+    pdf.cell(left_w - 76.0, 3.4, "Labour", align="R")
+
+    pdf.set_font("Helvetica", "", 7.0)
+    for oj_i in range(4):
+        oy = y_sec + 5.0 + oj_i * 5.2
+        oj = outside_jobs[oj_i] if oj_i < len(outside_jobs) else None
+        pdf.rect(L, oy, 74.0, 5.2, style="D")
+        pdf.set_xy(L + 1.5, oy + 0.9)
+        pdf.cell(71.0, 3.4, _clip_line(pdf, oj.get("description", "") if oj else "", 70.0))
+        pdf.rect(L + 74.0, oy, left_w - 74.0, 5.2, style="D")
+        pdf.set_xy(L + 75.0, oy + 0.9)
+        pdf.cell(left_w - 76.0, 3.4, _fmt_money(oj.get("labour", 0)) if oj else "", align="R")
+
+    # Cost summary rows (5 rows x 5.16mm = 25.8mm, matching Outside Jobs height)
+    if linked_service:
+        cost_rows = [
+            ("Total Labour", _fmt_money(linked_service.get("service_cost", 0))),
+            ("Oil Change", "-"),
+            ("Parts Amount", _fmt_money(linked_service.get("parts_cost", 0))),
+            ("GST / Tax Total", _fmt_money(linked_service.get("tax_total", 0))),
+            ("Grand Total", _fmt_money(linked_service.get("total", 0))),
+        ]
+    else:
+        cost_rows = [
+            ("Total Labour", ""),
+            ("Oil Change", ""),
+            ("Parts Amount", ""),
+            ("GST / Tax Total", ""),
+            ("Grand Total", ""),
+        ]
+    for ci, (clabel, cval) in enumerate(cost_rows):
+        cy = y_sec + ci * 5.16
+        is_grand = clabel == "Grand Total"
+        pdf.set_font("Helvetica", "B" if is_grand else "", 7.2)
+        pdf.rect(right_x, cy, right_w - 30.0, 5.16, style="D")
+        pdf.set_xy(right_x + 1.5, cy + 0.9)
+        pdf.cell(right_w - 33.0, 3.4, clabel)
+        pdf.rect(right_x + right_w - 30.0, cy, 30.0, 5.16, style="D")
+        pdf.set_xy(right_x + right_w - 29.0, cy + 0.9)
+        pdf.cell(28.0, 3.4, cval, align="R")
+
+    # Section 4 (Delivery Approval) + Section 6 (Estimate) side by side
+    y_s4 = y_sec + 28.0
+    pdf.set_fill_color(240, 242, 245)
+    pdf.rect(L, y_s4, left_w, 5.0, style="DF")
+    pdf.set_xy(L + 2, y_s4 + 0.8)
+    pdf.set_font("Helvetica", "B", 7.8)
+    pdf.cell(left_w - 4, 3.5, "4. DELIVERY APPROVAL")
+
+    pdf.rect(right_x, y_s4, right_w, 5.0, style="DF")
+    pdf.set_xy(right_x + 2, y_s4 + 0.8)
+    pdf.cell(right_w - 4, 3.5, "6. ESTIMATE")
+
+    y_b4 = y_s4 + 5.0
+    pdf.rect(L, y_b4, left_w, 22.0, style="D")
+    ok_deliv = bool(job_card.get("ok_for_delivery"))
+    _draw_checkbox(pdf, L + 3, y_b4 + 3.0, ok_deliv, size=2.8)
+    pdf.set_xy(L + 7.5, y_b4 + 2.6)
+    pdf.set_font("Helvetica", "B", 7.4)
+    pdf.cell(60, 3.8, "OK for Delivery")
+
+    sup_name = (delivery.get("supervisor_name") or job_card.get("supervisor_name") or "")
+    pdf.set_xy(L + 3, y_b4 + 8.5)
+    pdf.set_font("Helvetica", "", 7.2)
+    pdf.cell(left_w - 6, 3.8, _clip_line(pdf, f"Team Supervisor: {sup_name}", left_w - 7))
+    pdf.line(L + 3, y_b4 + 17.5, L + left_w - 4, y_b4 + 17.5)
+    pdf.set_xy(L + 3, y_b4 + 18.0)
+    pdf.set_font("Helvetica", "B", 6.8)
+    pdf.cell(left_w - 6, 3.2, "Supervisor Signature", align="R")
+
+    est_rows = [
+        ("Labour", job_card.get("est_labour")),
+        ("Parts", job_card.get("est_parts")),
+        ("Consumables", job_card.get("est_consumables")),
+        ("Total", job_card.get("est_total")),
+    ]
+    for ei, (elabel, eval_) in enumerate(est_rows):
+        ey = y_b4 + ei * 5.5
+        pdf.set_font("Helvetica", "B" if elabel == "Total" else "", 7.2)
+        pdf.rect(right_x, ey, right_w - 30.0, 5.5, style="D")
+        pdf.set_xy(right_x + 1.5, ey + 1.0)
+        pdf.cell(right_w - 33.0, 3.5, elabel)
+        pdf.rect(right_x + right_w - 30.0, ey, 30.0, 5.5, style="D")
+        pdf.set_xy(right_x + right_w - 29.0, ey + 1.0)
+        pdf.cell(28.0, 3.5, _fmt_money(eval_) if eval_ is not None else "", align="R")
+
+    # Section 7: Footer Terms & Shop Contact
+    y_s7 = y_b4 + 25.0
+    pdf.rect(L, y_s7, W, 13.0, style="D")
+    pdf.set_xy(L + 2.5, y_s7 + 1.8)
+    pdf.set_font("Helvetica", "B", 7.3)
+    pdf.cell(W - 5, 4.0, "Demurrage charges @ Rs. 20 per day after one day.")
+    pdf.set_xy(L + 2.5, y_s7 + 6.5)
+    pdf.set_font("Helvetica", "", 7.0)
+    pdf.cell(W - 5, 4.0, _clip_line(pdf, f"{shop.get('shop_name', 'SWARNA GOWRI AUTO WORLD')} | Ph: {phones} | {shop.get('shop_address', '')}", W - 6))
 
     pdf.output(str(out_path))
     return out_path

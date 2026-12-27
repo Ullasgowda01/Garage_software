@@ -43,11 +43,9 @@
           href="{{ url_for('tyre_dashboard') }}"><span>◎</span> Tyre Dashboard</a>
         <a class="nav-link {% if request.endpoint == 'tyres_list' %}active{% endif %}"
           href="{{ url_for('tyres_list') }}"><span>▣</span> Tyre Inventory</a>
-        <a class="nav-link {% if request.endpoint == 'tyre_form' %}active{% endif %}"
-          href="{{ url_for('tyre_form') }}"><span>＋</span> Add New Tyre</a>
-        <a class="nav-link {% if request.endpoint in ['tyre_purchase_new','tyre_purchase_edit'] %}active{% endif %}"
-          href="{{ url_for('tyre_purchase_new') }}"><span>⇧</span> Receive Tyre Stock</a>
-        <a class="nav-link {% if request.endpoint == 'tyre_purchases_list' %}active{% endif %}"
+        <a class="nav-link {% if request.endpoint in ['tyre_add_receive','tyre_form','tyre_purchase_new'] %}active{% endif %}"
+          href="{{ url_for('tyre_add_receive') }}"><span>＋</span> Add / Receive Tyres</a>
+        <a class="nav-link {% if request.endpoint in ['tyre_purchases_list','tyre_purchase_edit'] %}active{% endif %}"
           href="{{ url_for('tyre_purchases_list') }}"><span>▤</span> Tyre Purchase History</a>
         <a class="nav-link {% if request.endpoint in ['tyre_sales_list','tyre_sale_new','tyre_sale_edit'] %}active{% endif %}"
           href="{{ url_for('tyre_sales_list') }}"><span>₹</span> Tyre Sales</a>
@@ -71,9 +69,7 @@
           href="{{ url_for('service_charges_master') }}"><span>⚒</span> Service Charges Master</a>
         <a class="nav-link {% if request.endpoint == 'whatsapp_automation_settings' %}active{% endif %}"
           href="{{ url_for('whatsapp_automation_settings') }}"><span>✉</span> WhatsApp Automation</a>
-        <a class="nav-link {% if request.endpoint == 'upi_payment_settings' %}active{% endif %}"
-          href="{{ url_for('upi_payment_settings') }}"><span>₹</span> UPI Payment Settings</a>
-        <a class="nav-link {% if request.endpoint == 'upi_qr_management' %}active{% endif %}"
+        <a class="nav-link {% if request.endpoint in ['upi_qr_management','upi_payment_settings'] %}active{% endif %}"
           href="{{ url_for('upi_qr_management') }}"><span>⊞</span> UPI Payment QR Library</a>
         <a class="nav-link {% if request.endpoint == 'help_guide' %}active{% endif %}"
           href="{{ url_for('help_guide') }}"><span>?</span> Getting Started &amp; Help</a>

@@ -163,4 +163,14 @@ input[type=number]::-webkit-inner-spin-button,input[type=number]::-webkit-outer-
 .section-art-strip.tyre-art-strip img{width:84px;height:84px;object-fit:cover}
 .section-art-strip strong{display:block;font-size:13px;color:#172943}
 .section-art-strip small{display:block;font-size:11px;color:#5f6e82;margin-top:2px}
+.metrics-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:15px;margin-bottom:18px}
+.metric-card{background:#fff;border:1px solid #edf0f5;border-radius:13px;padding:18px 20px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:6px;min-width:0}
+.metric-card>span{color:#718099;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.4px}
+.metric-card>strong{font-family:Manrope,sans-serif;font-size:24px;font-weight:800;letter-spacing:-.6px;color:#152b4c;line-height:1.15;overflow-wrap:anywhere}
+.metric-card>small{font-size:11px;color:#8a97aa;line-height:1.4}
+.two-column{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.mode-tabs{display:flex;gap:10px;margin-bottom:18px;flex-wrap:wrap}
+.mode-tab{padding:10px 16px;border-radius:9px;border:1px solid #dbe3ef;background:#fff;color:#34445f;font-size:12px;font-weight:700;display:inline-flex;align-items:center;gap:8px;cursor:pointer}
+.mode-tab.active{background:var(--blue);border-color:var(--blue);color:#fff;box-shadow:0 4px 10px #1557c022}
+@media(max-width:980px){.two-column{grid-template-columns:1fr}}
 @media (max-width:720px){.brand-showcase-banner{flex-direction:column;align-items:flex-start}.brand-showcase-cutout{height:88px}}
