@@ -143,9 +143,14 @@
         <div class="panel-heading">
             <div>
                 <h2>Service charges</h2>
-                <p>Labour and work charges do not affect spare-parts stock.</p>
+                <p>Labour and work charges do not affect spare-parts stock.{% if source_jc %} Required Job Card tasks are pre-loaded below.{% endif %}</p>
             </div><button class="btn btn-outline btn-small" type="button" data-add-row="labour">＋ Add service</button>
         </div>
+        {% if jc_unconfigured_jobs is defined and jc_unconfigured_jobs %}
+        <div class="notice-box" style="margin-bottom:12px;background:#fff9ee;border-color:#f2dfb9;color:#8a5a14">
+          <b>Service Charges Master configuration needed:</b> The following Job Card tasks have ₹0 default charge in <a class="text-link" href="{{ url_for('service_charges_master') }}">Service Charges Master</a>: {{ jc_unconfigured_jobs|join(', ') }}. Enter or update their charges below before saving.
+        </div>
+        {% endif %}
         <div class="table-wrap">
             <table class="entry-table">
                 <thead>
@@ -185,12 +190,27 @@
         <datalist id="gst-rate-options">{% for r in gst_rates %}<option value="{{ '%g'|format(r) }}">{% endfor %}</datalist>
         <datalist id="service-charges-list">{% for sc in service_charges_master or [] %}<option value="{{ sc.service_name }}">{% endfor %}</datalist>
         <div class="form-grid three compact-fields">
+            {% set default_doc_type = bill.document_type if bill and bill.document_type else ('GST Tax Invoice' if gst_registered and gst_registration_type == 'Regular' else ('Bill of Supply' if gst_registered and gst_registration_type == 'Composition' else 'Non-GST Invoice')) %}
             <label>Document type<select name="document_type" data-doc-type-select>
-                <option value="Non-GST Invoice" {% if bill and bill.document_type == 'Non-GST Invoice' %}selected{% endif %}>Non-GST Invoice</option>
-                <option value="Bill of Supply" {% if bill and bill.document_type == 'Bill of Supply' %}selected{% endif %}>Bill of Supply</option>
-                <option value="GST Tax Invoice" {% if bill and bill.document_type == 'GST Tax Invoice' %}selected{% endif %}>GST Tax Invoice</option>
-            </select></label>
+                <option value="Non-GST Invoice" {% if default_doc_type == 'Non-GST Invoice' %}selected{% endif %}>Non-GST Invoice</option>
+                <option value="Bill of Supply" {% if default_doc_type == 'Bill of Supply' %}selected{% endif %}>Bill of Supply</option>
+                <option value="GST Tax Invoice" {% if default_doc_type == 'GST Tax Invoice' %}selected{% endif %}>GST Tax Invoice</option>
+            </select>{% if shop_gstin %}<small class="field-help">Supplier GSTIN: <b>{{ shop_gstin }}</b> (auto-applied)</small>{% endif %}</label>
             <label>Customer GSTIN (optional)<input name="customer_gstin" maxlength="15" pattern="[0-9A-Za-z]{15}" value="{{ bill.customer_gstin if bill else '' }}" placeholder="e.g. 29ABCDE1234F1Z5"></label>
+            <label>Discount mode<select name="discount_mode" data-discount-mode>
+                <option value="amount" {% if not bill or (bill.discount_mode or 'amount') == 'amount' %}selected{% endif %}>Fixed Amount (₹)</option>
+                <option value="percent" {% if bill and bill.discount_mode == 'percent' %}selected{% endif %}>Percentage (%)</option>
+            </select></label>
+            <label>Discount value<input name="discount_value" type="number" min="0" max="100000000" step="any"
+                    value="{{ '%.2f'|format(bill.discount_value if bill and bill.discount_value else (bill.discount if bill else 0)) }}" data-discount><small class="field-help" data-discount-preview>Discount: ₹0.00</small></label>
+            <label>Advance received (₹)<input name="advance" type="number" min="0" max="100000000" step="any"
+                    value="{{ '%.2f'|format(bill.advance) if bill else '0' }}"></label>
+            <label>Notes<input name="notes" maxlength="500"
+                    value="{{ bill.notes if bill else '' }}" placeholder="Customer concern / work notes"></label>
+        </div>
+        <details style="margin-top:12px">
+          <summary style="cursor:pointer;font-size:12px;font-weight:700;color:#4b6a9b">Advanced Tax Details (Optional — defaults to {{ shop_state }}, {{ gst_price_basis }})</summary>
+          <div class="form-grid three compact-fields" style="margin-top:10px">
             <label>Customer state<select name="customer_state">
                 <option value="">Same as shop ({{ shop_state }})</option>
                 {% for st in indian_states %}
@@ -206,19 +226,10 @@
                 <option value="exclusive" {% if (bill and bill.gst_price_basis == 'exclusive') or (not bill and gst_price_basis == 'exclusive') %}selected{% endif %}>Selling prices exclude GST</option>
                 <option value="inclusive" {% if (bill and bill.gst_price_basis == 'inclusive') or (not bill and gst_price_basis == 'inclusive') %}selected{% endif %}>Selling prices include GST</option>
             </select></label>
-            <label>Delivery address (optional)<input name="delivery_address" maxlength="300" value="{{ bill.delivery_address if bill else '' }}" placeholder="Optional"></label>
-            <label>Discount mode<select name="discount_mode" data-discount-mode>
-                <option value="amount" {% if not bill or (bill.discount_mode or 'amount') == 'amount' %}selected{% endif %}>Fixed Amount (₹)</option>
-                <option value="percent" {% if bill and bill.discount_mode == 'percent' %}selected{% endif %}>Percentage (%)</option>
-            </select></label>
-            <label>Discount value<input name="discount_value" type="number" min="0" max="100000000" step="any"
-                    value="{{ '%.2f'|format(bill.discount_value if bill and bill.discount_value else (bill.discount if bill else 0)) }}" data-discount><small class="field-help" data-discount-preview>Discount: ₹0.00</small></label>
-            <label>Advance received (₹)<input name="advance" type="number" min="0" max="100000000" step="any"
-                    value="{{ '%.2f'|format(bill.advance) if bill else '0' }}"></label>
+            <label class="span-2">Delivery address (optional)<input name="delivery_address" maxlength="300" value="{{ bill.delivery_address if bill else '' }}" placeholder="Optional"></label>
             <label class="checkbox-label"><input type="checkbox" name="reverse_charge" value="1" {% if bill and bill.reverse_charge %}checked{% endif %}><span>Reverse charge applicable</span></label>
-            <label class="span-2">Notes<input name="notes" maxlength="500"
-                    value="{{ bill.notes if bill else '' }}" placeholder="Customer concern / work notes"></label>
-        </div>
+          </div>
+        </details>
         <div class="totals-row"><span>Estimated total (<span data-tax-summary-label>Without GST</span>)</span><strong id="grand-total">₹0.00</strong></div>
     </div>
     {% include '_qr_selector.html' %}

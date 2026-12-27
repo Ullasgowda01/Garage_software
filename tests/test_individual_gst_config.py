@@ -205,7 +205,7 @@ class IndividualGstConfigTests(unittest.TestCase):
             "is_gst_bill": "1", "place_of_supply": "Karnataka",
             "part_id": str(part["id"]), "qty": "1", "rate": "200",
         }, follow_redirects=True)
-        self.assertIn("Only a Regular GST-registered business can issue a GST tax invoice", comp_resp.get_data(as_text=True))
+        self.assertIn("Composition-registered businesses cannot issue a GST Tax Invoice", comp_resp.get_data(as_text=True))
 
         # 11: Owner PIN protection on /settings/gst & /settings/service-charges
         garage.set_setting("owner_pin_hash", hash_pin("1234"))
@@ -223,11 +223,11 @@ class IndividualGstConfigTests(unittest.TestCase):
         # 15: Backup & restore preserve GST settings and service_charges_master
         bkp = self.tmp_path / "gst_cfg_backup.sgbackup"
         manifest = create_structured_backup(self.layout, bkp)
-        self.assertEqual(manifest["record_counts"]["service_charges_master"], 1)
+        self.assertEqual(manifest["record_counts"]["service_charges_master"], 15)
         restore_layout = ensure_data_layout(self.tmp_path / "restored_gst")
         res = restore_structured_backup(bkp, restore_layout, confirm=True)
         self.assertTrue(res["restored"])
-        self.assertEqual(res["record_counts"]["service_charges_master"], 1)
+        self.assertEqual(res["record_counts"]["service_charges_master"], 15)
 
 
 if __name__ == "__main__":

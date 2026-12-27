@@ -1,0 +1,124 @@
+{% extends 'base.html' %}
+{% block title %}Global Stock Finder{% endblock %}
+{% block breadcrumb %}Global Stock Finder{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">UNIFIED INVENTORY SEARCH</p>
+    <h1>Global Stock Finder</h1>
+    <p class="muted">Search across Spare Parts and Tyres by part number, name, brand, model, or size to check live availability and physical storage location.</p>
+  </div>
+  <div class="heading-actions">
+    <a class="btn btn-outline" href="{{ url_for('parts_list') }}">▣ Spare Parts</a>
+    <a class="btn btn-outline" href="{{ url_for('tyres_list') }}">◎ Tyre Inventory</a>
+  </div>
+</div>
+
+<form class="search-toolbar" method="get" action="{{ url_for('stock_finder') }}">
+  <div class="search-box" style="max-width:640px">
+    <span>⌕</span>
+    <input name="q" maxlength="100" value="{{ q }}" placeholder="Enter part number, item name, brand, category, tyre model or size (e.g. 90/90-12)..." autofocus>
+  </div>
+  <button class="btn btn-primary" type="submit">Find Stock</button>
+  {% if q %}<a class="text-link" href="{{ url_for('stock_finder') }}">Clear</a>{% endif %}
+</form>
+
+{% if not q %}
+<div class="panel">
+  <div class="empty-state">
+    <span>⌕</span>
+    <b>Search Spare Parts &amp; Tyres</b>
+    <small>Type a part number, spare part name, brand, tyre model, or size above to see live quantity and where it is physically stored.</small>
+  </div>
+</div>
+{% elif not results %}
+<div class="panel">
+  <div class="empty-state">
+    <span>!</span>
+    <b>No matching stock items found for "{{ q }}"</b>
+    <small>Check the part number or try searching by brand, category, or tyre size.</small>
+  </div>
+</div>
+{% else %}
+<div class="panel">
+  <div class="panel-heading">
+    <div>
+      <h2>Search Results</h2>
+      <p>{{ results|length }} matching item(s) across Spare Parts &amp; Tyres</p>
+    </div>
+    <span class="subtle-tag">Live stock from canonical inventory</span>
+  </div>
+  <div style="display:grid;gap:14px">
+    {% for item in results %}
+    {% set is_tyre = (item.item_kind == 'tyre') %}
+    {% set qty_val = item.qty|float %}
+    {% set min_val = item.min_qty|float %}
+    <div class="panel" style="margin-bottom:0;border:1px solid {% if qty_val <= 0 %}#f2c5ca{% elif qty_val <= min_val %}#f3dcc0{% else %}#dce5f2{% endif %};padding:16px">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap">
+        <div style="flex:1;min-width:240px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="subtle-tag" style="background:{{ '#eef4ff' if is_tyre else '#f2f5f9' }};color:{{ '#174da5' if is_tyre else '#33425c' }};font-weight:700">{{ 'Tyre' if is_tyre else 'Spare Part' }}</span>
+            <strong style="font-size:15px;color:#152b4c">{{ item.name }}</strong>
+            <code style="background:#f4f7fc;padding:2px 7px;border-radius:5px;font-size:12px;color:#174da5">{{ item.part_no }}</code>
+          </div>
+          <p class="muted" style="margin:6px 0 0">
+            Brand: <b>{{ item.brand or '—' }}</b>
+            · Category: <b>{{ item.category or '—' }}</b>
+            {% if is_tyre and item.tyre_size %} · Size: <b>{{ item.tyre_size }}</b>{% endif %}
+            {% if is_tyre and item.model %} · Model: <b>{{ item.model }}</b>{% endif %}
+          </p>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">
+          <div style="text-align:right">
+            <div style="font-size:11px;color:#718099;font-weight:700;text-transform:uppercase">Available Stock</div>
+            <div style="font-size:22px;font-weight:800;color:{{ '#b43a3a' if qty_val <= 0 else ('#b7791f' if qty_val <= min_val else '#16865b') }}">
+              {{ '%.3g'|format(qty_val) }} <span style="font-size:12px;font-weight:600">{{ item.unit or 'pcs' }}</span>
+            </div>
+            <small class="muted">Min. threshold: {{ '%.3g'|format(min_val) }} {{ item.unit or 'pcs' }}</small>
+          </div>
+          <div>
+            {% if qty_val <= 0 %}
+            <span class="stock-pill low" style="background:#fff0f1;color:#b43a3a">Out of Stock</span>
+            {% elif qty_val <= min_val %}
+            <span class="stock-pill low">Low Stock</span>
+            {% else %}
+            <span class="stock-pill good">In Stock</span>
+            {% endif %}
+          </div>
+          <a class="btn btn-outline btn-small" href="{{ url_for('tyre_form', tyre_id=item.id) if is_tyre else url_for('part_form', part_id=item.id) }}">Open Item →</a>
+        </div>
+      </div>
+
+      {% if qty_val <= 0 %}
+      <div class="flash error" style="margin-top:10px;margin-bottom:0;padding:8px 12px">
+        <span><b>Out of stock (0 {{ item.unit or 'pcs' }} available).</b> Receive stock before billing this item.</span>
+      </div>
+      {% elif qty_val <= min_val %}
+      <div class="notice-box" style="margin-top:10px;background:#fff9ee;border-color:#f2dfb9;color:#8a5a14;padding:8px 12px">
+        <b>Low stock alert:</b> Available quantity ({{ '%.3g'|format(qty_val) }}) is at or below minimum stock ({{ '%.3g'|format(min_val) }}).
+      </div>
+      {% endif %}
+
+      <div style="margin-top:12px;background:#eff5ff;border:1px solid #cfe0fa;border-radius:9px;padding:10px 14px">
+        <div style="font-size:10px;font-weight:800;letter-spacing:.7px;color:#174da5;margin-bottom:4px">PREFERRED PHYSICAL LOCATION</div>
+        {% set loc_text = item|storage_location %}
+        {% if loc_text %}
+        <div style="display:flex;flex-wrap:wrap;gap:14px;font-size:12px;color:#172943">
+          {% if item.storage_store %}<span>Store: <b>{{ item.storage_store }}</b></span>{% endif %}
+          {% if item.storage_rack %}<span>Rack: <b>{{ item.storage_rack }}</b></span>{% endif %}
+          {% if item.storage_shelf %}<span>Shelf: <b>{{ item.storage_shelf }}</b></span>{% endif %}
+          {% if item.storage_row %}<span>Row: <b>{{ item.storage_row }}</b></span>{% endif %}
+          {% if item.storage_col %}<span>Column: <b>{{ item.storage_col }}</b></span>{% endif %}
+          {% if item.storage_bin %}<span>Bin: <b>{{ item.storage_bin }}</b></span>{% endif %}
+        </div>
+        {% else %}
+        <div class="muted" style="font-size:12px">Physical location not recorded.</div>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

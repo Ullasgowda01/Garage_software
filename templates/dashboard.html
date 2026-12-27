@@ -20,7 +20,7 @@
   <a class="quick-card" href="{{ url_for('purchase_new') }}"><span class="quick-icon green">＋</span><span><b>Record a purchase</b><small>Add incoming stock</small></span><span class="quick-arrow">→</span></a>
   <a class="quick-card" href="{{ url_for('sale_new') }}"><span class="quick-icon blue">▤</span><span><b>Create sales invoice</b><small>Sell spare parts</small></span><span class="quick-arrow">→</span></a>
   <a class="quick-card" href="{{ url_for('service_new') }}"><span class="quick-icon purple">⚙</span><span><b>Create service bill</b><small>Parts and labour charges</small></span><span class="quick-arrow">→</span></a>
-  <a class="quick-card" href="{{ url_for('parts_list') }}"><span class="quick-icon amber">⌕</span><span><b>Find a spare part</b><small>Search the inventory</small></span><span class="quick-arrow">→</span></a>
+  <a class="quick-card" href="{{ url_for('stock_finder') }}"><span class="quick-icon amber">⌕</span><span><b>Global Stock Finder</b><small>Find spare parts, tyres &amp; location</small></span><span class="quick-arrow">→</span></a>
 </div>
 <div class="content-grid two-col">
   <section class="panel"><div class="panel-heading"><div><h2>Low stock alert</h2><p>Items at or below their minimum stock level</p></div><a class="text-link" href="{{ url_for('parts_list', low=1) }}">View all →</a></div>

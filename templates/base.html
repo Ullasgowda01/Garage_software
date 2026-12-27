@@ -25,6 +25,8 @@
         <div class="nav-label">OVERVIEW</div>
         <a class="nav-link {% if request.endpoint == 'dashboard' %}active{% endif %}"
           href="{{ url_for('dashboard') }}"><span>▦</span> Dashboard</a>
+        <a class="nav-link {% if request.endpoint == 'stock_finder' %}active{% endif %}"
+          href="{{ url_for('stock_finder') }}"><span>⌕</span> Global Stock Finder</a>
         <div class="nav-label">WORKSHOP</div>
         <a class="nav-link {% if request.endpoint in ['parts_list','part_form'] %}active{% endif %}"
           href="{{ url_for('parts_list') }}"><span>▣</span> Spare Parts & Stock</a>

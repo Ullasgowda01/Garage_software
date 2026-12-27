@@ -136,10 +136,10 @@ class ConsolidationJobCardGstPdfTests(unittest.TestCase):
         self.assertIn(b"Total tyre models", self.client.get("/tyres/dashboard").data)
         self.assertIn(b"SKU count", self.client.get("/tyres/reports").data)
 
-        # Unified UPI Payment QR Library has both QR Profiles and Payment Preferences
+        # Unified UPI Payment QR Library has both QR Profiles and Advanced Payment Options
         qr_page = self.client.get("/settings/upi-qr")
         self.assertEqual(qr_page.status_code, 200)
-        self.assertIn(b"Dynamic UPI &amp; Fallback Preferences", qr_page.data)
+        self.assertIn(b"Advanced Payment Options", qr_page.data)
         self.assertIn(b"Category Default QR Settings", qr_page.data)
 
     def test_02_two_page_job_card_pdf_with_linked_service_parts_and_overflow(self):

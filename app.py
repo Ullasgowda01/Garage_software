@@ -904,6 +904,9 @@ def init_db() -> None:
         for scol in ("storage_store", "storage_rack", "storage_shelf", "storage_row", "storage_col", "storage_bin"):
             if scol not in pur_cols:
                 conn.execute(f"ALTER TABLE purchases ADD COLUMN {scol} TEXT NOT NULL DEFAULT ''")
+        cust_cols = {row["name"] for row in conn.execute("PRAGMA table_info(customers)").fetchall()}
+        if "gstin" not in cust_cols:
+            conn.execute("ALTER TABLE customers ADD COLUMN gstin TEXT NOT NULL DEFAULT ''")
         if "purchase_channel" not in pur_cols:
             conn.execute("ALTER TABLE purchases ADD COLUMN purchase_channel TEXT NOT NULL DEFAULT 'general'")
         if "supplier_gstin" not in pur_cols:
@@ -1128,6 +1131,13 @@ def init_db() -> None:
         }
         for key, value in defaults.items():
             conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (key, value))
+        ts_now = now_text()
+        for jname in STANDARD_JOB_CHECKLIST:
+            conn.execute(
+                "INSERT OR IGNORE INTO service_charges_master(service_name,description,sac_code,tax_classification,gst_rate,default_amount,is_active,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (jname, "Job Card standard checklist task", "", "Taxable", 0.0, 0.0, 1, ts_now, ts_now),
+            )
         conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('app_version',?)", (APP_VERSION,))
         current_ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
         if current_ver < SCHEMA_VERSION:
@@ -1295,6 +1305,7 @@ def inject_shop_details():
         "gst_price_basis": get_setting("gst_price_basis", "exclusive"),
         "gst_registered": get_setting("gst_registered", "0") == "1",
         "gst_registration_type": get_setting("gst_registration_type", "Regular"),
+        "shop_gstin": get_setting("gstin", ""),
     }
 
 
@@ -1738,27 +1749,29 @@ def find_or_create_customer(
     address: str = "",
     conn: sqlite3.Connection | None = None,
     whatsapp_consent: bool | None = None,
+    gstin: str = "",
 ) -> int | None:
-    name, phone, address = name.strip(), phone.strip(), address.strip()
+    name, phone, address, gstin = name.strip(), phone.strip(), address.strip(), gstin.strip().upper()
     if not name and not phone:
         return None
     if conn is None:
         with db_conn() as owned_conn:
-            return find_or_create_customer(name, phone, address, owned_conn, whatsapp_consent=whatsapp_consent)
+            return find_or_create_customer(name, phone, address, owned_conn, whatsapp_consent=whatsapp_consent, gstin=gstin)
     row = None
     if phone:
-        row = conn.execute("SELECT id,name,whatsapp_consent FROM customers WHERE phone=? ORDER BY id DESC LIMIT 1", (phone,)).fetchone()
+        row = conn.execute("SELECT id,name,whatsapp_consent,gstin FROM customers WHERE phone=? ORDER BY id DESC LIMIT 1", (phone,)).fetchone()
     if row:
         customer_id = row["id"]
         consent_val = int(bool(whatsapp_consent)) if whatsapp_consent is not None else int(row["whatsapp_consent"] or 0)
         conn.execute(
-            "UPDATE customers SET name=?, address=CASE WHEN ?='' THEN address ELSE ? END, whatsapp_consent=?, updated_at=? WHERE id=?",
-            (name or row["name"], address, address, consent_val, now_text(), customer_id),
+            "UPDATE customers SET name=?, address=CASE WHEN ?='' THEN address ELSE ? END, "
+            "gstin=CASE WHEN ?='' THEN gstin ELSE ? END, whatsapp_consent=?, updated_at=? WHERE id=?",
+            (name or row["name"], address, address, gstin, gstin, consent_val, now_text(), customer_id),
         )
         return customer_id
     cur = conn.execute(
-        "INSERT INTO customers(name,phone,address,whatsapp_consent,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-        (name or "Customer", phone, address, int(bool(whatsapp_consent)), now_text(), now_text()),
+        "INSERT INTO customers(name,phone,address,gstin,whatsapp_consent,created_at,updated_at) VALUES(?,?,?,?,?,?,?)",
+        (name or "Customer", phone, address, gstin, int(bool(whatsapp_consent)), now_text(), now_text()),
     )
     return int(cur.lastrowid)
 
@@ -1822,6 +1835,25 @@ def dashboard():
     return render_template("dashboard.html", sales=sales, services=services, purchases=purchases,
                            stock=stock, low=low, low_count=low_count, recent_sales=recent_sales,
                            recent_services=recent_services, backups=backup_files[:3])
+
+
+@app.get("/stock-finder")
+def stock_finder():
+    q = request.args.get("q", "").strip()
+    results = []
+    if q:
+        like_q = f"%{q}%"
+        with db_conn() as conn:
+            results = conn.execute(
+                "SELECT p.*, tp.manufacturer, tp.model, tp.tyre_size, tp.tube_type, tp.position, "
+                "CASE WHEN UPPER(p.part_no)=UPPER(?) THEN 0 ELSE 1 END AS exact_rank "
+                "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+                "WHERE p.part_no LIKE ? OR p.name LIKE ? OR p.brand LIKE ? OR p.category LIKE ? "
+                "OR tp.model LIKE ? OR tp.tyre_size LIKE ? OR tp.manufacturer LIKE ? "
+                "ORDER BY exact_rank ASC, p.qty DESC, p.name COLLATE NOCASE LIMIT 150",
+                (q, like_q, like_q, like_q, like_q, like_q, like_q, like_q),
+            ).fetchall()
+    return render_template("stock_finder.html", q=q, results=results)
 
 
 @app.get("/parts")
@@ -1986,6 +2018,19 @@ def _validate_tyre_payload(data: Any, conn: sqlite3.Connection, tyre_id: int | N
     width = str(data.get("width", "") or "").strip()[:20]
     aspect_ratio = str(data.get("aspect_ratio", "") or "").strip()[:20]
     rim_diameter = str(data.get("rim_diameter", "") or "").strip()[:20]
+    if tyre_size and not (width or aspect_ratio):
+        m_size = re.match(r"^(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*[-R]?\s*(\d+)?", tyre_size)
+        if m_size:
+            width = m_size.group(1)
+            aspect_ratio = m_size.group(2)
+            if not rim_diameter and m_size.group(3):
+                rim_diameter = m_size.group(3)
+        else:
+            m_imp = re.match(r"^(\d+(?:\.\d+)?)\s*[-x]\s*(\d+)$", tyre_size)
+            if m_imp:
+                width = m_imp.group(1)
+                if not rim_diameter:
+                    rim_diameter = m_imp.group(2)
     vehicle_category = str(data.get("vehicle_category", "") or "").strip()[:40]
     tube_type = str(data.get("tube_type", "Tubeless") or "Tubeless").strip()
     if tube_type not in ALLOWED_TUBE_TYPES:
@@ -3025,7 +3070,7 @@ def _sale_new_impl(channel: str = "general"):
                     advance=advance,
                 )
                 qr_sel = resolve_invoice_qr_selection(conn, request.form, "Tyre Sales" if is_tyre else "Spare Parts Sales", payment_mode)
-                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
+                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None, gstin=tax_params["customer_gstin"])
                 cur = conn.execute(
                     "INSERT INTO sales(invoice_no,sale_date,customer_id,customer_name,customer_phone,customer_address,"
                     "subtotal,discount,advance,total,payment_mode,sale_channel,notes,"
@@ -3252,7 +3297,7 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     record_stock_movement(conn, part_id, "SALE", invoice_no, -qty, before, after, f"Updated sales invoice {invoice_no}", sale_date)
 
                 qr_sel = resolve_invoice_qr_selection(conn, request.form, "Tyre Sales" if is_tyre else "Spare Parts Sales", payment_mode, existing_bill=bill)
-                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn)
+                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, gstin=tax_params["customer_gstin"])
                 old_snapshot = {
                     "customer_name": bill["customer_name"],
                     "customer_phone": bill["customer_phone"],
@@ -3458,7 +3503,7 @@ def service_new():
                         raise ValueError("Linked Job Card no longer exists.")
                     if jc_row["linked_service_id"]:
                         raise ValueError(f"Job Card #{jc_row['job_card_number']} already has a linked service invoice.")
-                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
+                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None, gstin=tax_params["customer_gstin"])
                 cur = conn.execute(
                     "INSERT INTO services(invoice_no,job_card_no,service_date,customer_id,customer_name,customer_phone,"
                     "vehicle_no,vehicle_model,last_km,parts_cost,service_cost,discount,advance,total,payment_mode,notes,"
@@ -3548,6 +3593,8 @@ def service_new():
         source_jc = None
         jc_std_jobs = []
         jc_add_jobs = []
+        pre_labour_items = []
+        jc_unconfigured_jobs = []
         raw_jc_id = request.args.get("job_card_id", "").strip()
         if raw_jc_id.isdigit():
             source_jc = conn.execute("SELECT * FROM job_cards WHERE id=?", (int(raw_jc_id),)).fetchone()
@@ -3563,17 +3610,35 @@ def service_new():
                     "SELECT * FROM job_card_additional_jobs WHERE job_card_id=? ORDER BY id",
                     (source_jc["id"],),
                 ).fetchall()
+                for sj in jc_std_jobs:
+                    if int(sj["requested"] or 0) == 1:
+                        sc_match = conn.execute(
+                            "SELECT * FROM service_charges_master WHERE LOWER(service_name)=LOWER(?) LIMIT 1",
+                            (sj["job_name"],),
+                        ).fetchone()
+                        def_amt = float(sc_match["default_amount"] or 0) if sc_match else 0.0
+                        def_gst = float(sc_match["gst_rate"] or 0) if sc_match else 0.0
+                        needs_cfg = (sc_match is None) or (def_amt <= 0)
+                        if needs_cfg:
+                            jc_unconfigured_jobs.append(sj["job_name"])
+                        pre_labour_items.append({
+                            "item_name": sc_match["service_name"] if sc_match else sj["job_name"],
+                            "amount": def_amt,
+                            "gst_rate": def_gst,
+                            "needs_config": needs_cfg,
+                        })
     return render_template(
         "service_form.html",
         parts=parts,
         bill=None,
         part_items=[],
-        labour_items=[],
+        labour_items=pre_labour_items,
         customer_address=source_jc["customer_address"] if source_jc else "",
         revisions=[],
         source_jc=source_jc,
         jc_std_jobs=jc_std_jobs,
         jc_add_jobs=jc_add_jobs,
+        jc_unconfigured_jobs=jc_unconfigured_jobs,
         service_charges_master=service_charges_master,
         **qr_ctx,
     )

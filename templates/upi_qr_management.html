@@ -119,41 +119,45 @@
     <div class="form-actions"><button class="btn btn-primary" type="submit">Save Category Defaults</button></div>
   </form>
 
-  <form method="post" action="{{ url_for('upi_payment_settings') }}" enctype="multipart/form-data" class="panel form-panel stack-form">
-    <input type="hidden" name="action" value="save">
-    <h2>Dynamic UPI &amp; Fallback Preferences</h2>
-    <p class="muted small-copy">Configure your garage's UPI ID for dynamic balance-due QR generation or upload a static fallback QR. Stored locally only.</p>
-    <label class="checkbox-label">
-      <input type="checkbox" name="upi_enabled" value="1"{% if cfg and cfg.enabled %} checked{% endif %}>
-      <span>Enable dynamic UPI QR code generation for UPI invoices</span>
-    </label>
-    <div class="form-grid two">
-      <label>Owner UPI ID / VPA
-        <input name="upi_id" value="{{ cfg.upi_id if cfg else '' }}" maxlength="120" placeholder="e.g. swarnagowri@okaxis">
+  <details class="panel form-panel" id="advanced-payment-options">
+    <summary style="cursor:pointer;font-weight:700;font-size:15px;color:#174da5;list-style:none">
+      Advanced Payment Options <span class="muted" style="font-weight:400;font-size:12px">— Dynamic UPI VPA &amp; Static Fallback QR (Optional)</span>
+    </summary>
+    <form method="post" action="{{ url_for('upi_payment_settings') }}" enctype="multipart/form-data" class="stack-form" style="margin-top:14px">
+      <input type="hidden" name="action" value="save">
+      <p class="muted small-copy">Optional: enable dynamic amount-specific UPI QR generation from your VPA, or upload a single static fallback QR. Leave disabled if you only use uploaded QR profiles above.</p>
+      <label class="checkbox-label">
+        <input type="checkbox" name="upi_enabled" value="1"{% if cfg and cfg.enabled %} checked{% endif %}>
+        <span>Enable dynamic UPI QR code generation for UPI invoices</span>
       </label>
-      <label>Payee name
-        <input name="upi_payee_name" value="{{ cfg.payee_name if cfg else '' }}" maxlength="80" data-label-field placeholder="e.g. Suprith MS">
-      </label>
-      <label class="span-2">Business display name
-        <input name="upi_business_display_name" value="{{ cfg.business_display_name if cfg else '' }}" maxlength="100" data-label-field placeholder="SWARNA GOWRI AUTO WORLD">
-      </label>
-    </div>
-    <div class="divider"></div>
-    <p class="muted small-copy">Optional Static UPI QR Fallback (PNG/JPG/WEBP):</p>
-    <div class="restore-upload-form">
-      <input type="file" name="upi_static_qr" accept=".png,.jpg,.jpeg,.webp">
+      <div class="form-grid two">
+        <label>Owner UPI ID / VPA
+          <input name="upi_id" value="{{ cfg.upi_id if cfg else '' }}" maxlength="120" placeholder="e.g. swarnagowri@okaxis">
+        </label>
+        <label>Payee name
+          <input name="upi_payee_name" value="{{ cfg.payee_name if cfg else '' }}" maxlength="80" data-label-field placeholder="e.g. Suprith MS">
+        </label>
+        <label class="span-2">Business display name
+          <input name="upi_business_display_name" value="{{ cfg.business_display_name if cfg else '' }}" maxlength="100" data-label-field placeholder="SWARNA GOWRI AUTO WORLD">
+        </label>
+      </div>
+      <div class="divider"></div>
+      <p class="muted small-copy">Optional Static UPI QR Fallback (PNG/JPG/WEBP):</p>
+      <div class="restore-upload-form">
+        <input type="file" name="upi_static_qr" accept=".png,.jpg,.jpeg,.webp">
+        {% if cfg and cfg.static_qr_filename %}
+        <button type="submit" name="action" value="remove_static_qr" class="btn btn-outline btn-small">Remove Static QR</button>
+        {% endif %}
+      </div>
       {% if cfg and cfg.static_qr_filename %}
-      <button type="submit" name="action" value="remove_static_qr" class="btn btn-outline btn-small">Remove Static QR</button>
+      <div style="margin-top:10px">
+        <img src="{{ url_for('upi_static_qr_preview') }}" alt="Static UPI QR" style="max-width:140px;border:1px solid #dce5f2;border-radius:8px;padding:6px;background:#fff">
+      </div>
       {% endif %}
-    </div>
-    {% if cfg and cfg.static_qr_filename %}
-    <div style="margin-top:10px">
-      <img src="{{ url_for('upi_static_qr_preview') }}" alt="Static UPI QR" style="max-width:140px;border:1px solid #dce5f2;border-radius:8px;padding:6px;background:#fff">
-    </div>
-    {% endif %}
-    <div class="form-actions">
-      <button type="submit" class="btn btn-primary">Save Payment Preferences</button>
-    </div>
-  </form>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Save Advanced Payment Options</button>
+      </div>
+    </form>
+  </details>
 </div>
 {% endblock %}
