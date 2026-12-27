@@ -1,0 +1,50 @@
+{% extends 'base.html' %}
+{% block title %}Business GST Configuration{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('settings') }}">Settings</a> › Business GST Configuration{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">OWNER SETTINGS</p>
+    <h1>Business GST Configuration</h1>
+    <p class="muted">Configure legal GST profile, registration type, state code, and default selling price basis. Protected by Owner PIN.</p>
+  </div>
+  <a class="btn btn-outline" href="{{ url_for('service_charges_master') }}">Service Charges Master →</a>
+</div>
+
+<form method="post" class="panel form-panel">
+  <div class="form-grid two">
+    <label>Legal Business Name <input name="legal_business_name" required maxlength="120" value="{{ values.legal_business_name or shop.shop_name }}"></label>
+    <label>Registration Type
+      <select name="gst_registration_type">
+        {% for rt in reg_types %}
+        <option value="{{ rt }}" {% if (values.gst_registration_type or 'Regular') == rt %}selected{% endif %}>{{ rt }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="checkbox-label span-2">
+      <input type="checkbox" name="gst_registered" value="1" {% if values.gst_registered == '1' %}checked{% endif %}>
+      <span>Shop is GST Registered (Composition and Unregistered businesses cannot issue ordinary GST tax invoices)</span>
+    </label>
+    <label>GSTIN (if registered) <input name="gstin" maxlength="15" pattern="[0-9A-Za-z]{15}" value="{{ values.gstin or '' }}" placeholder="e.g. 29ABCDE1234F1Z5"></label>
+    <label>State of Registration
+      <select name="shop_state">
+        {% for st in indian_states %}
+        <option value="{{ st }}" {% if (values.shop_state or 'Karnataka') == st %}selected{% endif %}>{{ st }} ({{ state_codes.get(st, '') }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>State Code <input name="gst_state_code" readonly value="{{ state_codes.get(values.shop_state or 'Karnataka', values.gst_state_code or '29') }}"></label>
+    <label>GST Pricing Preference
+      <select name="gst_price_basis">
+        <option value="exclusive" {% if (values.gst_price_basis or 'exclusive') == 'exclusive' %}selected{% endif %}>Exclusive of GST (GST added on top)</option>
+        <option value="inclusive" {% if values.gst_price_basis == 'inclusive' %}selected{% endif %}>Inclusive of GST (tax extracted from price)</option>
+      </select>
+    </label>
+    <label class="span-2">Principal Place of Business <input name="principal_place_of_business" maxlength="300" value="{{ values.principal_place_of_business or shop.shop_address }}"></label>
+    <label class="span-2">Configurable GST Rates (%) <input name="gst_rates_list" maxlength="120" value="{{ values.gst_rates_list or '0, 5, 12, 18, 28' }}"><small class="field-help">Comma-separated rates shown as presets; any decimal rate 0–100% can still be entered per part or service.</small></label>
+  </div>
+  <div class="form-actions">
+    <button class="btn btn-primary" type="submit">Save GST Configuration</button>
+  </div>
+</form>
+{% endblock %}

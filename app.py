@@ -25,7 +25,7 @@ from job_card_pdf import generate_job_card_pdf
 from owner_auth import generate_recovery_code, hash_pin, verify_pin, verify_recovery_code
 from revision_formatter import format_revision_for_display, values_equal
 from secrets_store import clear_all_whatsapp_secrets, get_keyring_status, get_secret, set_secret
-from tax_engine import INDIAN_STATES_AND_UTS, UNION_TERRITORIES_UTGST, calculate_invoice_taxes
+from tax_engine import INDIAN_STATES_AND_UTS, INDIAN_STATE_CODES, UNION_TERRITORIES_UTGST, calculate_invoice_taxes
 from upi_service import (
     UPI_QR_CATEGORIES,
     compute_outstanding_amount,
@@ -397,6 +397,18 @@ CREATE TABLE IF NOT EXISTS job_card_activity_history (
     remarks TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_jc_act_jc ON job_card_activity_history(job_card_id);
+CREATE TABLE IF NOT EXISTS service_charges_master (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    service_name TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    sac_code TEXT NOT NULL DEFAULT '',
+    tax_classification TEXT NOT NULL DEFAULT 'Taxable',
+    gst_rate REAL NOT NULL DEFAULT 0,
+    default_amount REAL NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS job_card_document_sharing (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_card_id INTEGER NOT NULL REFERENCES job_cards(id) ON DELETE CASCADE,
@@ -567,21 +579,47 @@ def csv_safe(value: Any) -> Any:
     return value
 
 
-ALLOWED_TAX_CLASSIFICATIONS = ("Taxable", "Exempt", "Non-Taxable")
+ALLOWED_TAX_CLASSIFICATIONS = (
+    "Taxable",
+    "Nil-rated",
+    "Exempt",
+    "Non-GST / Non-taxable",
+    "Not yet configured",
+)
+ALLOWED_SELLING_PRICE_BASES = ("inherit", "exclusive", "inclusive")
+ALLOWED_GST_REG_TYPES = ("Regular", "Composition", "Unregistered")
 ALLOWED_TUBE_TYPES = ("Tubeless", "Tube", "Tube / Tubeless")
 ALLOWED_TYRE_POSITIONS = ("Front", "Rear", "Both")
 
 
 def validate_tax_classification(value: Any) -> str:
     text = str(value or "Taxable").strip() or "Taxable"
+    if text == "Non-Taxable":
+        text = "Non-GST / Non-taxable"
     if text not in ALLOWED_TAX_CLASSIFICATIONS:
-        raise ValueError("Select a valid tax classification (Taxable, Exempt, or Non-Taxable).")
+        raise ValueError("Select a valid GST classification.")
     return text
+
+
+def validate_selling_price_basis(value: Any) -> str:
+    text = str(value or "inherit").strip().lower() or "inherit"
+    if text not in ALLOWED_SELLING_PRICE_BASES:
+        return "inherit"
+    return text
+
+
+def derive_tax_config_status(tax_classification: str, explicit_status: Any = None) -> str:
+    if tax_classification == "Not yet configured":
+        return "GST configuration required"
+    if str(explicit_status or "").strip() == "GST configuration required":
+        return "GST configuration required"
+    return "Configured"
 
 
 def validate_gst_rate(value: Any, tax_classification: str = "Taxable") -> float:
     raw_text = str(value if value is not None else "").strip()
-    if tax_classification in ("Exempt", "Non-Taxable"):
+    zero_only = ("Exempt", "Nil-rated", "Non-GST / Non-taxable", "Non-Taxable", "Not yet configured")
+    if tax_classification in zero_only:
         if not raw_text:
             return 0.0
     if not raw_text:
@@ -594,7 +632,7 @@ def validate_gst_rate(value: Any, tax_classification: str = "Taxable") -> float:
         raise ValueError("GST percentage must be between 0% and 100%.")
     if round(rate, 2) != rate and abs(rate - round(rate, 2)) > 1e-8:
         raise ValueError("GST percentage can have at most 2 decimal places.")
-    if tax_classification in ("Exempt", "Non-Taxable") and rate != 0:
+    if tax_classification in zero_only and rate != 0:
         raise ValueError(f"{tax_classification} items must have a 0% GST rate.")
     return round(rate, 2)
 
@@ -644,8 +682,12 @@ def _extract_discount_and_gst_params(form: Any, default_is_gst: bool = False, de
     pos_raw = (form.get("place_of_supply") or default_pos or shop_state).strip()
     place_of_supply = validate_indian_state(pos_raw, "Place of supply", required=is_gst_bill) if pos_raw else ""
     if is_gst_bill:
+        reg_type = get_setting("gst_registration_type", "Regular").strip() or "Regular"
+        gst_reg = get_setting("gst_registered", "0") == "1"
+        if not gst_reg or reg_type in ("Composition", "Unregistered"):
+            raise ValueError(f"Business GST registration is '{reg_type}' (or unregistered). Only a Regular GST-registered business can issue a GST tax invoice.")
         if not shop_state:
-            raise ValueError("Configure your Shop State in Shop & Backup Settings before creating a GST invoice.")
+            raise ValueError("Configure your Shop State in Business GST Configuration before creating a GST invoice.")
         if not place_of_supply:
             raise ValueError("Select a Place of Supply state before creating a GST invoice.")
 
@@ -725,9 +767,50 @@ def init_db() -> None:
             conn.execute("ALTER TABLE parts ADD COLUMN hsn_code TEXT NOT NULL DEFAULT ''")
         if "tax_classification" not in part_cols:
             conn.execute("ALTER TABLE parts ADD COLUMN tax_classification TEXT NOT NULL DEFAULT 'Taxable'")
+        if "selling_price_basis" not in part_cols:
+            conn.execute("ALTER TABLE parts ADD COLUMN selling_price_basis TEXT NOT NULL DEFAULT 'inherit'")
+        if "tax_config_status" not in part_cols:
+            conn.execute("ALTER TABLE parts ADD COLUMN tax_config_status TEXT NOT NULL DEFAULT 'Configured'")
+            # Existing unconfigured parts with 0% GST must be flagged rather than assumed 0%
+            conn.execute(
+                "UPDATE parts SET tax_config_status='GST configuration required', "
+                "tax_classification=CASE WHEN gst_rate=0 AND tax_classification='Taxable' THEN 'Not yet configured' ELSE tax_classification END "
+                "WHERE gst_rate=0"
+            )
         pur_cols = {row["name"] for row in conn.execute("PRAGMA table_info(purchases)").fetchall()}
         if "purchase_channel" not in pur_cols:
             conn.execute("ALTER TABLE purchases ADD COLUMN purchase_channel TEXT NOT NULL DEFAULT 'general'")
+        if "supplier_gstin" not in pur_cols:
+            conn.execute("ALTER TABLE purchases ADD COLUMN supplier_gstin TEXT NOT NULL DEFAULT ''")
+        if "supplier_state" not in pur_cols:
+            conn.execute("ALTER TABLE purchases ADD COLUMN supplier_state TEXT NOT NULL DEFAULT ''")
+        if "taxable_total" not in pur_cols:
+            conn.execute("ALTER TABLE purchases ADD COLUMN taxable_total REAL NOT NULL DEFAULT 0")
+        if "cgst_total" not in pur_cols:
+            conn.execute("ALTER TABLE purchases ADD COLUMN cgst_total REAL NOT NULL DEFAULT 0")
+        if "sgst_total" not in pur_cols:
+            conn.execute("ALTER TABLE purchases ADD COLUMN sgst_total REAL NOT NULL DEFAULT 0")
+        if "igst_total" not in pur_cols:
+            conn.execute("ALTER TABLE purchases ADD COLUMN igst_total REAL NOT NULL DEFAULT 0")
+        if "tax_total" not in pur_cols:
+            conn.execute("ALTER TABLE purchases ADD COLUMN tax_total REAL NOT NULL DEFAULT 0")
+        if "grand_total" not in pur_cols:
+            conn.execute("ALTER TABLE purchases ADD COLUMN grand_total REAL NOT NULL DEFAULT 0")
+        pi_cols = {row["name"] for row in conn.execute("PRAGMA table_info(purchase_items)").fetchall()}
+        if "purchase_gst_rate" not in pi_cols:
+            conn.execute("ALTER TABLE purchase_items ADD COLUMN purchase_gst_rate REAL NOT NULL DEFAULT 0")
+        if "purchase_hsn" not in pi_cols:
+            conn.execute("ALTER TABLE purchase_items ADD COLUMN purchase_hsn TEXT NOT NULL DEFAULT ''")
+        if "taxable_value" not in pi_cols:
+            conn.execute("ALTER TABLE purchase_items ADD COLUMN taxable_value REAL NOT NULL DEFAULT 0")
+        if "cgst_amount" not in pi_cols:
+            conn.execute("ALTER TABLE purchase_items ADD COLUMN cgst_amount REAL NOT NULL DEFAULT 0")
+        if "sgst_amount" not in pi_cols:
+            conn.execute("ALTER TABLE purchase_items ADD COLUMN sgst_amount REAL NOT NULL DEFAULT 0")
+        if "igst_amount" not in pi_cols:
+            conn.execute("ALTER TABLE purchase_items ADD COLUMN igst_amount REAL NOT NULL DEFAULT 0")
+        if "line_total" not in pi_cols:
+            conn.execute("ALTER TABLE purchase_items ADD COLUMN line_total REAL NOT NULL DEFAULT 0")
         sale_cols = {row["name"] for row in conn.execute("PRAGMA table_info(sales)").fetchall()}
         if "sale_channel" not in sale_cols:
             conn.execute("ALTER TABLE sales ADD COLUMN sale_channel TEXT NOT NULL DEFAULT 'general'")
@@ -841,9 +924,13 @@ def init_db() -> None:
             "upi_business_display_name": "",
             "upi_static_qr_filename": "",
             "gst_rates_list": "0, 5, 12, 18, 28",
+            "legal_business_name": "SWARNA GOWRI AUTO WORLD",
             "gst_registered": "0",
             "gstin": "",
+            "gst_registration_type": "Regular",
             "shop_state": "Karnataka",
+            "gst_state_code": "29",
+            "principal_place_of_business": "No. 264/1, Hosadurga Main Road, Belagur, Chitradurga District - 577597",
             "gst_price_basis": "exclusive",
             "jc_damage_declaration": "Swarna Gowri Auto World will not be responsible for any damage to the motorcycle during repair, testing and storage.",
             "jc_delivery_acknowledgment": "I have received the motorcycle duly serviced / repaired to my entire satisfaction and replaced parts if any, are returned to me.",
@@ -947,7 +1034,8 @@ def setup_and_owner_gate():
     protected = {"settings", "whatsapp_automation_settings", "whatsapp_test_connection",
                  "whatsapp_send_test_pdf", "backup_restore", "upi_payment_settings",
                  "upi_qr_management", "upi_qr_create", "upi_qr_edit", "upi_qr_toggle",
-                 "upi_qr_delete", "upi_qr_defaults"}
+                 "upi_qr_delete", "upi_qr_defaults", "business_gst_settings",
+                 "service_charges_master"}
     if request.endpoint in protected and get_setting("owner_pin_hash", ""):
         if not session.get("owner_unlocked"):
             return redirect(url_for("owner_unlock", next=request.full_path.rstrip("?")))
@@ -1525,6 +1613,8 @@ def part_form(part_id: int | None = None):
             tax_classification = validate_tax_classification(request.form.get("tax_classification", "Taxable"))
             gst_rate = validate_gst_rate(request.form.get("gst_rate", "0"), tax_classification)
             hsn_code = validate_hsn_code(request.form.get("hsn_code", ""))
+            selling_price_basis = validate_selling_price_basis(request.form.get("selling_price_basis", "inherit"))
+            tax_config_status = derive_tax_config_status(tax_classification, request.form.get("tax_config_status"))
             qty, min_qty = qty_value(request.form.get("qty")), qty_value(request.form.get("min_qty"))
             if qty < 0 or min_qty < 0:
                 raise ValueError("Stock and minimum stock must be whole numbers between 0 and 999999.")
@@ -1536,16 +1626,16 @@ def part_form(part_id: int | None = None):
                 if part:
                     before = float(part["qty"])
                     conn.execute(
-                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,gst_rate=?,hsn_code=?,tax_classification=?,updated_at=? WHERE id=?",
-                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, gst_rate, hsn_code, tax_classification, now_text(), part_id),
+                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,gst_rate=?,hsn_code=?,tax_classification=?,selling_price_basis=?,tax_config_status=?,updated_at=? WHERE id=?",
+                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, gst_rate, hsn_code, tax_classification, selling_price_basis, tax_config_status, now_text(), part_id),
                     )
                     change = round(qty - before, 3)
                     if change:
                         record_stock_movement(conn, part_id, "ADJUSTMENT", "MANUAL", change, before, qty, "Manual stock correction")
                 else:
                     cur = conn.execute(
-                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, "spare_part", gst_rate, hsn_code, tax_classification, now_text(), now_text()),
+                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,selling_price_basis,tax_config_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, "spare_part", gst_rate, hsn_code, tax_classification, selling_price_basis, tax_config_status, now_text(), now_text()),
                     )
                     new_id = int(cur.lastrowid)
                     if qty:
@@ -1574,10 +1664,12 @@ def quick_create_part():
         tax_classification = validate_tax_classification(data.get("tax_classification", "Taxable"))
         gst_rate = validate_gst_rate(data.get("gst_rate", "0"), tax_classification)
         hsn_code = validate_hsn_code(data.get("hsn_code", ""))
+        selling_price_basis = validate_selling_price_basis(data.get("selling_price_basis", "inherit"))
+        tax_config_status = derive_tax_config_status(tax_classification, data.get("tax_config_status"))
         with db_conn() as conn:
             cur = conn.execute(
-                "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (part_no, name, brand, category, unit, purchase_price, sale_price, 0, 2, "spare_part", gst_rate, hsn_code, tax_classification, now_text(), now_text()),
+                "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,selling_price_basis,tax_config_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (part_no, name, brand, category, unit, purchase_price, sale_price, 0, 2, "spare_part", gst_rate, hsn_code, tax_classification, selling_price_basis, tax_config_status, now_text(), now_text()),
             )
             part_id = int(cur.lastrowid)
         return jsonify({
@@ -1586,6 +1678,7 @@ def quick_create_part():
             "item_kind": "spare_part",
             "purchase_price": purchase_price, "sale_price": sale_price,
             "gst_rate": gst_rate, "hsn_code": hsn_code, "tax_classification": tax_classification,
+            "selling_price_basis": selling_price_basis, "tax_config_status": tax_config_status,
         }), 201
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
@@ -2034,25 +2127,53 @@ def _purchase_new_impl(channel: str = "general"):
             if len(invoice_ref) > 60:
                 raise ValueError("Supplier invoice reference must be 60 characters or fewer.")
             purchase_date = validate_iso_date(request.form.get("purchase_date", ""), "Purchase date", default_today=True)
+            supplier_gstin = validate_gstin(request.form.get("supplier_gstin", ""))
+            supplier_state = validate_indian_state(request.form.get("supplier_state", ""), "Supplier state")
             notes = request.form.get("notes", "").strip()[:500]
-            subtotal = round(sum(q * r for _, q, r in rows), 2)
+            pur_gsts = request.form.getlist("purchase_gst_rate")
+            pur_hsns = request.form.getlist("purchase_hsn")
+            shop_state = get_setting("shop_state", "Karnataka").strip() or "Karnataka"
+            eff_supplier_state = supplier_state or shop_state
+            line_inputs = []
+            for idx_r, (part_id, qty, rate) in enumerate(rows):
+                raw_pgst = pur_gsts[idx_r] if idx_r < len(pur_gsts) else "0"
+                pgst = validate_gst_rate(raw_pgst, "Taxable")
+                phsn = validate_hsn_code(pur_hsns[idx_r] if idx_r < len(pur_hsns) else "")
+                line_inputs.append({"part_id": part_id, "qty": qty, "rate": rate, "gst_rate": pgst, "hsn_code": phsn, "tax_classification": "Taxable"})
+            ptax = calculate_invoice_taxes(
+                line_inputs,
+                is_gst_bill=any(ln["gst_rate"] > 0 for ln in line_inputs),
+                price_basis="exclusive",
+                shop_state=shop_state,
+                place_of_supply=eff_supplier_state,
+                discount_mode="amount",
+                discount_value=0,
+                advance=0,
+            )
+            subtotal = ptax["subtotal"]
             purchase_no = next_number("PUR", "purchases", "purchase_no")
             with db_conn() as conn:
                 cur = conn.execute(
-                    "INSERT INTO purchases(purchase_no,purchase_date,supplier_name,supplier_phone,supplier_invoice_no,subtotal,purchase_channel,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
-                    (purchase_no, purchase_date, supplier, phone, invoice_ref, subtotal, channel, notes, now_text()),
+                    "INSERT INTO purchases(purchase_no,purchase_date,supplier_name,supplier_phone,supplier_invoice_no,supplier_gstin,supplier_state,subtotal,taxable_total,cgst_total,sgst_total,igst_total,tax_total,grand_total,purchase_channel,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (purchase_no, purchase_date, supplier, phone, invoice_ref, supplier_gstin, supplier_state, subtotal, ptax["taxable_total"], ptax["cgst_total"], ptax["sgst_total"], ptax["igst_total"], ptax["tax_total"], ptax["total"], channel, notes, now_text()),
                 )
                 purchase_id = int(cur.lastrowid)
-                for part_id, qty, rate in rows:
+                for ln in ptax["lines"]:
+                    part_id, qty, rate = ln["part_id"], ln["qty"], ln["rate"]
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
                         raise ValueError("A selected part no longer exists. Refresh and try again.")
                     before, after = float(part["qty"]), round(float(part["qty"]) + qty, 3)
-                    amount = round(qty * rate, 2)
                     conn.execute(
-                        "INSERT INTO purchase_items(purchase_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (purchase_id, part_id, part["part_no"], part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
+                        "INSERT INTO purchase_items(purchase_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,gst_rate,hsn_code,tax_classification,purchase_gst_rate,purchase_hsn,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            purchase_id, part_id, part["part_no"], part["name"], qty, rate, ln["gross_amount"],
+                            float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable",
+                            ln["gst_rate"], ln["hsn_code"] or (part["hsn_code"] or ""),
+                            ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
+                        ),
                     )
+                    # Purchase GST never overwrites customer-facing parts.gst_rate
                     conn.execute("UPDATE parts SET qty=?,purchase_price=?,updated_at=? WHERE id=?", (after, rate, now_text(), part_id))
                     record_stock_movement(conn, part_id, "PURCHASE", purchase_no, qty, before, after, "Tyre stock received" if is_tyre else "Stock received", purchase_date)
             flash(f"Purchase {purchase_no} saved. Stock has been increased automatically.", "success")
@@ -2730,6 +2851,7 @@ def service_new():
         except (ValueError, sqlite3.Error) as exc:
             flash(str(exc), "error")
     with db_conn() as conn:
+        service_charges_master = conn.execute("SELECT * FROM service_charges_master WHERE is_active=1 ORDER BY service_name").fetchall()
         qr_ctx = get_qr_profiles_for_billing(conn, "Service Bills")
         source_jc = None
         jc_std_jobs = []
@@ -2760,6 +2882,7 @@ def service_new():
         source_jc=source_jc,
         jc_std_jobs=jc_std_jobs,
         jc_add_jobs=jc_add_jobs,
+        service_charges_master=service_charges_master,
         **qr_ctx,
     )
 
@@ -2994,6 +3117,7 @@ def service_edit(service_id: int):
         except (ValueError, sqlite3.Error) as exc:
             flash(f"Changes could not be saved. No stock changes were applied. {exc}", "error")
     with db_conn() as conn:
+        service_charges_master = conn.execute("SELECT * FROM service_charges_master WHERE is_active=1 ORDER BY service_name").fetchall()
         qr_ctx = get_qr_profiles_for_billing(conn, "Service Bills")
     return render_template("service_form.html", parts=parts, bill=bill, part_items=part_items, labour_items=labour_items, customer_address=customer_address, qty_by_part=qty_by_part, revisions=revisions, **qr_ctx)
 
@@ -4140,6 +4264,98 @@ def upi_qr_defaults():
     except (ValueError, sqlite3.Error) as exc:
         flash(str(exc), "error")
     return redirect(url_for("upi_qr_management"))
+
+
+@app.route("/settings/gst", methods=["GET", "POST"])
+def business_gst_settings():
+    keys = [
+        "legal_business_name", "gst_registered", "gstin", "gst_registration_type",
+        "shop_state", "gst_state_code", "principal_place_of_business",
+        "gst_price_basis", "gst_rates_list",
+    ]
+    if request.method == "POST":
+        try:
+            legal_name = validate_label(request.form.get("legal_business_name", ""), "Legal business name", required=True, max_length=120)
+            reg_type = request.form.get("gst_registration_type", "Regular").strip()
+            if reg_type not in ALLOWED_GST_REG_TYPES:
+                raise ValueError("Select a valid GST registration type (Regular, Composition, or Unregistered).")
+            gst_registered = "1" if (request.form.get("gst_registered") == "1" and reg_type != "Unregistered") else "0"
+            gstin = validate_gstin(request.form.get("gstin", ""))
+            if gst_registered == "1" and not gstin:
+                raise ValueError("Enter a valid 15-character GSTIN when GST registered is enabled.")
+            shop_state = validate_indian_state(request.form.get("shop_state", "Karnataka"), "State of registration", required=True)
+            state_code = INDIAN_STATE_CODES.get(shop_state, request.form.get("gst_state_code", "").strip()[:2])
+            principal_place = request.form.get("principal_place_of_business", "").strip()[:300]
+            price_basis = (request.form.get("gst_price_basis", "exclusive") or "exclusive").strip().lower()
+            if price_basis not in ("exclusive", "inclusive"):
+                price_basis = "exclusive"
+            raw_gst_rates = request.form.get("gst_rates_list", "0, 5, 12, 18, 28").strip()[:120]
+            parsed_rates = []
+            for tok in re.split(r"[,;\s]+", raw_gst_rates):
+                tok = tok.strip().rstrip("%")
+                if not tok:
+                    continue
+                val = round(float(tok), 2)
+                if val < 0 or val > 100:
+                    raise ValueError("GST rate options must be between 0 and 100.")
+                if val not in parsed_rates:
+                    parsed_rates.append(val)
+            gst_rates_list = ", ".join(str(int(r)) if r.is_integer() else f"{r:g}" for r in sorted(parsed_rates)) or "0, 5, 12, 18, 28"
+            for k, v in {
+                "legal_business_name": legal_name,
+                "gst_registered": gst_registered,
+                "gstin": gstin,
+                "gst_registration_type": reg_type,
+                "shop_state": shop_state,
+                "gst_state_code": state_code,
+                "principal_place_of_business": principal_place,
+                "gst_price_basis": price_basis,
+                "gst_rates_list": gst_rates_list,
+            }.items():
+                set_setting(k, v)
+            flash("Business GST Configuration saved.", "success")
+            return redirect(url_for("business_gst_settings"))
+        except ValueError as exc:
+            flash(str(exc), "error")
+    values = {k: get_setting(k, "") for k in keys}
+    return render_template("gst_settings.html", values=values, reg_types=ALLOWED_GST_REG_TYPES, state_codes=INDIAN_STATE_CODES)
+
+
+@app.route("/settings/service-charges", methods=["GET", "POST"])
+def service_charges_master():
+    if request.method == "POST":
+        action = request.form.get("action", "create")
+        try:
+            with db_conn() as conn:
+                if action == "toggle":
+                    sc_id = int(request.form.get("sc_id", "0"))
+                    row = conn.execute("SELECT is_active FROM service_charges_master WHERE id=?", (sc_id,)).fetchone()
+                    if row:
+                        conn.execute("UPDATE service_charges_master SET is_active=?, updated_at=? WHERE id=?", (0 if row["is_active"] else 1, now_text(), sc_id))
+                    flash("Service charge status updated.", "success")
+                    return redirect(url_for("service_charges_master"))
+
+                sname = validate_label(request.form.get("service_name", ""), "Service name", required=True, max_length=80)
+                desc = str(request.form.get("description", "") or "").strip()[:200]
+                sac = validate_hsn_code(request.form.get("sac_code", ""))
+                tclass = validate_tax_classification(request.form.get("tax_classification", "Taxable"))
+                grate = validate_gst_rate(request.form.get("gst_rate", "0"), tclass)
+                def_amt = amount_value(request.form.get("default_amount", "0"), "Default amount")
+                ts = now_text()
+                conn.execute(
+                    "INSERT INTO service_charges_master(service_name,description,sac_code,tax_classification,gst_rate,default_amount,is_active,created_at,updated_at) "
+                    "VALUES(?,?,?,?,?,?,1,?,?) "
+                    "ON CONFLICT(service_name) DO UPDATE SET description=excluded.description,sac_code=excluded.sac_code,"
+                    "tax_classification=excluded.tax_classification,gst_rate=excluded.gst_rate,default_amount=excluded.default_amount,updated_at=excluded.updated_at",
+                    (sname, desc, sac, tclass, grate, def_amt, ts, ts),
+                )
+            flash(f"Service charge '{sname}' saved.", "success")
+            return redirect(url_for("service_charges_master"))
+        except (ValueError, sqlite3.Error) as exc:
+            flash(str(exc), "error")
+    with db_conn() as conn:
+        items = conn.execute("SELECT * FROM service_charges_master ORDER BY is_active DESC, service_name COLLATE NOCASE").fetchall()
+    return render_template("service_charges.html", items=items)
 
 
 @app.route("/settings/upi", methods=["GET", "POST"])

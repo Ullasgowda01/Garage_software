@@ -24,6 +24,7 @@ TRACKED_COUNT_TABLES = (
     "customers", "parts", "purchases", "sales", "services",
     "stock_movements", "invoice_revisions", "whatsapp_deliveries", "upi_qr_profiles",
     "vehicles", "job_cards", "job_card_activity_history", "job_card_delivery", "job_card_document_sharing",
+    "service_charges_master",
 )
 SENSITIVE_SETTING_KEYS = ("owner_pin_hash", "owner_recovery_hash", "whatsapp_webhook_sync_token")
 

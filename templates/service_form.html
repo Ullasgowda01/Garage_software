@@ -183,6 +183,7 @@
             </table>
         </div>
         <datalist id="gst-rate-options">{% for r in gst_rates %}<option value="{{ '%g'|format(r) }}">{% endfor %}</datalist>
+        <datalist id="service-charges-list">{% for sc in service_charges_master or [] %}<option value="{{ sc.service_name }}">{% endfor %}</datalist>
         <div class="form-grid three compact-fields">
             <label>Billing type<select name="is_gst_bill" data-gst-bill-toggle>
                 <option value="0" {% if not bill or not bill.is_gst_bill %}selected{% endif %}>Without GST</option>

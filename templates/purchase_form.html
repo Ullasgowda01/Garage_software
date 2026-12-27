@@ -25,7 +25,14 @@
       <label>Supplier invoice number<input name="supplier_invoice_no" maxlength="60"
           value="{{ purchase.supplier_invoice_no if purchase else '' }}" placeholder="Supplier bill reference"></label>
       <label>Purchase date<input type="date" name="purchase_date" value="{{ purchase.purchase_date if purchase else today }}" required></label>
-      <label class="span-2">Notes<input name="notes" maxlength="500" value="{{ purchase.notes if purchase else '' }}" placeholder="Optional notes"></label>
+      <label>Supplier GSTIN (optional)<input name="supplier_gstin" maxlength="15" pattern="[0-9A-Za-z]{15}" value="{{ purchase.supplier_gstin if purchase else '' }}" placeholder="e.g. 29ABCDE1234F1Z5"></label>
+      <label>Supplier state<select name="supplier_state">
+          <option value="">Same as shop ({{ shop_state }})</option>
+          {% for st in indian_states %}
+          <option value="{{ st }}" {% if purchase and purchase.supplier_state == st %}selected{% endif %}>{{ st }}</option>
+          {% endfor %}
+        </select></label>
+      <label class="span-3">Notes<input name="notes" maxlength="500" value="{{ purchase.notes if purchase else '' }}" placeholder="Optional notes"></label>
     </div>
   </div>
   <div class="panel form-panel">
@@ -46,6 +53,8 @@
             <th>Available</th>
             <th>Qty received</th>
             <th>Purchase rate (₹)</th>
+            <th>Pur. GST %</th>
+            <th>Pur. HSN</th>
             <th>Amount</th>
             <th></th>
           </tr>
@@ -64,6 +73,8 @@
                 aria-label="Quantity received"></td>
             <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(item.rate) }}" data-edited="1" required
                 inputmode="decimal" aria-label="Purchase rate"></td>
+            <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="0.01" value="{{ '%.2f'|format(item.purchase_gst_rate if item.purchase_gst_rate is defined else 0) }}" style="max-width:75px" aria-label="Purchase GST %"></td>
+            <td><input name="purchase_hsn" maxlength="12" value="{{ item.purchase_hsn if item.purchase_hsn is defined else '' }}" style="max-width:95px" placeholder="HSN"></td>
             <td class="line-total">₹{{ '%.2f'|format(item.amount) }}</td>
             <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
           </tr>
@@ -80,6 +91,8 @@
                 aria-label="Quantity received"></td>
             <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="0" required
                 inputmode="decimal" aria-label="Purchase rate"></td>
+            <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="0.01" value="0" style="max-width:75px" aria-label="Purchase GST %"></td>
+            <td><input name="purchase_hsn" maxlength="12" value="" style="max-width:95px" placeholder="HSN"></td>
             <td class="line-total">₹0.00</td>
             <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
           </tr>
@@ -113,6 +126,8 @@
         aria-label="Quantity received"></td>
     <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="0" required inputmode="decimal"
         aria-label="Purchase rate"></td>
+    <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="0.01" value="0" style="max-width:75px" aria-label="Purchase GST %"></td>
+    <td><input name="purchase_hsn" maxlength="12" value="" style="max-width:95px" placeholder="HSN"></td>
     <td class="line-total">₹0.00</td>
     <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
   </tr>

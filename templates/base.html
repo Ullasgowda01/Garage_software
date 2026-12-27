@@ -63,6 +63,10 @@
         <div class="nav-label">SETTINGS</div>
         <a class="nav-link {% if request.endpoint == 'settings' %}active{% endif %}"
           href="{{ url_for('settings') }}"><span>⚙</span> Shop & Backup Settings</a>
+        <a class="nav-link {% if request.endpoint == 'business_gst_settings' %}active{% endif %}"
+          href="{{ url_for('business_gst_settings') }}"><span>%</span> Business GST Configuration</a>
+        <a class="nav-link {% if request.endpoint == 'service_charges_master' %}active{% endif %}"
+          href="{{ url_for('service_charges_master') }}"><span>⚒</span> Service Charges Master</a>
         <a class="nav-link {% if request.endpoint == 'whatsapp_automation_settings' %}active{% endif %}"
           href="{{ url_for('whatsapp_automation_settings') }}"><span>✉</span> WhatsApp Automation</a>
         <a class="nav-link {% if request.endpoint == 'upi_payment_settings' %}active{% endif %}"
