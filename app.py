@@ -25,7 +25,13 @@ from owner_auth import generate_recovery_code, hash_pin, verify_pin, verify_reco
 from revision_formatter import format_revision_for_display, values_equal
 from secrets_store import clear_all_whatsapp_secrets, get_keyring_status, get_secret, set_secret
 from tax_engine import INDIAN_STATES_AND_UTS, UNION_TERRITORIES_UTGST, calculate_invoice_taxes
-from upi_service import compute_outstanding_amount, generate_upi_qr_for_invoice, validate_upi_id
+from upi_service import (
+    UPI_QR_CATEGORIES,
+    compute_outstanding_amount,
+    generate_upi_qr_for_invoice,
+    validate_and_save_qr_image,
+    validate_upi_id,
+)
 from version import APP_VERSION, SCHEMA_VERSION
 from whatsapp_service import (
     WhatsAppCloudClient,
@@ -46,6 +52,7 @@ BACKUP_DIR = DATA_LAYOUT["backups_dir"]
 PDF_DIR = DATA_LAYOUT["invoices_dir"]
 EXPORTS_DIR = DATA_LAYOUT["exports_dir"]
 LOGS_DIR = DATA_LAYOUT["logs_dir"]
+UPI_QR_DIR = DATA_LAYOUT["upi_qr_dir"]
 DB_PATH = DATA_LAYOUT["db_path"]
 
 app = Flask(
@@ -244,6 +251,26 @@ CREATE TABLE IF NOT EXISTS whatsapp_deliveries (
 );
 CREATE INDEX IF NOT EXISTS idx_wa_deliveries_entity ON whatsapp_deliveries(entity_type, entity_id);
 CREATE INDEX IF NOT EXISTS idx_wa_deliveries_msg_id ON whatsapp_deliveries(wa_message_id);
+CREATE TABLE IF NOT EXISTS upi_qr_profiles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_code TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    account_holder_name TEXT NOT NULL,
+    upi_id TEXT NOT NULL DEFAULT '',
+    decoded_uri TEXT NOT NULL DEFAULT '',
+    qr_image_filename TEXT NOT NULL,
+    responsible_person TEXT NOT NULL DEFAULT '',
+    categories TEXT NOT NULL DEFAULT '[]',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_upi_qr_active ON upi_qr_profiles(is_active);
+CREATE TABLE IF NOT EXISTS upi_qr_category_defaults (
+    category TEXT PRIMARY KEY,
+    qr_profile_id INTEGER NOT NULL REFERENCES upi_qr_profiles(id)
+);
 """
 
 
@@ -607,6 +634,20 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN igst_total REAL NOT NULL DEFAULT 0")
             if "tax_total" not in p_cols:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN tax_total REAL NOT NULL DEFAULT 0")
+            if "qr_profile_id" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN qr_profile_id INTEGER REFERENCES upi_qr_profiles(id)")
+            if "qr_display_name_snapshot" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN qr_display_name_snapshot TEXT NOT NULL DEFAULT ''")
+            if "qr_account_holder_snapshot" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN qr_account_holder_snapshot TEXT NOT NULL DEFAULT ''")
+            if "qr_upi_id_snapshot" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN qr_upi_id_snapshot TEXT NOT NULL DEFAULT ''")
+            if "qr_category_snapshot" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN qr_category_snapshot TEXT NOT NULL DEFAULT ''")
+            if "qr_image_filename_snapshot" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN qr_image_filename_snapshot TEXT NOT NULL DEFAULT ''")
+            if "qr_selected_at" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN qr_selected_at TEXT NOT NULL DEFAULT ''")
         for line_tbl in ("sale_items", "service_items"):
             l_cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({line_tbl})").fetchall()}
             if "discount_alloc" not in l_cols:
@@ -750,7 +791,9 @@ def setup_and_owner_gate():
     if get_setting("setup_completed", "0") != "1":
         return redirect(url_for("setup_wizard"))
     protected = {"settings", "whatsapp_automation_settings", "whatsapp_test_connection",
-                 "whatsapp_send_test_pdf", "backup_restore", "upi_payment_settings"}
+                 "whatsapp_send_test_pdf", "backup_restore", "upi_payment_settings",
+                 "upi_qr_management", "upi_qr_create", "upi_qr_edit", "upi_qr_toggle",
+                 "upi_qr_delete", "upi_qr_defaults"}
     if request.endpoint in protected and get_setting("owner_pin_hash", ""):
         if not session.get("owner_unlocked"):
             return redirect(url_for("owner_unlock", next=request.full_path.rstrip("?")))
@@ -1992,13 +2035,15 @@ def _sale_new_impl(channel: str = "general"):
                     discount_value=tax_params["discount_value"],
                     advance=advance,
                 )
+                qr_sel = resolve_invoice_qr_selection(conn, request.form, "Tyre Sales" if is_tyre else "Spare Parts Sales", payment_mode)
                 customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
                 cur = conn.execute(
                     "INSERT INTO sales(invoice_no,sale_date,customer_id,customer_name,customer_phone,customer_address,"
                     "subtotal,discount,advance,total,payment_mode,sale_channel,notes,"
                     "is_gst_bill,gst_price_basis,shop_state,place_of_supply,discount_mode,discount_value,"
-                    "taxable_total,cgst_total,sgst_total,igst_total,tax_total,created_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "taxable_total,cgst_total,sgst_total,igst_total,tax_total,"
+                    "qr_profile_id,qr_display_name_snapshot,qr_account_holder_snapshot,qr_upi_id_snapshot,qr_category_snapshot,qr_image_filename_snapshot,qr_selected_at,created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         invoice_no, sale_date, customer_id, customer_name, customer_phone, customer_address,
                         tax_res["subtotal"], tax_res["discount_amount"], tax_res["advance"], tax_res["total"],
@@ -2006,6 +2051,8 @@ def _sale_new_impl(channel: str = "general"):
                         tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
                         tax_res["discount_mode"], tax_res["discount_value"],
                         tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        qr_sel["qr_profile_id"], qr_sel["qr_display_name_snapshot"], qr_sel["qr_account_holder_snapshot"],
+                        qr_sel["qr_upi_id_snapshot"], qr_sel["qr_category_snapshot"], qr_sel["qr_image_filename_snapshot"], qr_sel["qr_selected_at"],
                         now_text(),
                     ),
                 )
@@ -2048,8 +2095,10 @@ def _sale_new_impl(channel: str = "general"):
             return redirect(url_for("sales_invoice", sale_id=sale_id))
         except (ValueError, sqlite3.Error) as exc:
             flash(str(exc), "error")
+    with db_conn() as conn:
+        qr_ctx = get_qr_profiles_for_billing(conn, "Tyre Sales" if is_tyre else "Spare Parts Sales")
     tmpl = "tyre_sale_form.html" if is_tyre else "sale_form.html"
-    return render_template(tmpl, parts=parts, bill=None, bill_items=[], revisions=[])
+    return render_template(tmpl, parts=parts, bill=None, bill_items=[], revisions=[], **qr_ctx)
 
 
 @app.route("/sales/<int:sale_id>/edit", methods=["GET", "POST"])
@@ -2197,6 +2246,7 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (after, now_text(), part_id))
                     record_stock_movement(conn, part_id, "SALE", invoice_no, -qty, before, after, f"Updated sales invoice {invoice_no}", sale_date)
 
+                qr_sel = resolve_invoice_qr_selection(conn, request.form, "Tyre Sales" if is_tyre else "Spare Parts Sales", payment_mode, existing_bill=bill)
                 customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn)
                 old_snapshot = {
                     "customer_name": bill["customer_name"],
@@ -2207,6 +2257,7 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     "discount": float(bill["discount"]),
                     "advance": float(bill["advance"]),
                     "notes": bill["notes"],
+                    "qr_profile": bill["qr_display_name_snapshot"] or "None",
                     "items": [{"name": it["part_name_snapshot"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in old_items],
                     "total": float(bill["total"]),
                 }
@@ -2214,7 +2265,8 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     "UPDATE sales SET sale_date=?,customer_id=?,customer_name=?,customer_phone=?,customer_address=?,"
                     "subtotal=?,discount=?,advance=?,total=?,payment_mode=?,notes=?,"
                     "is_gst_bill=?,gst_price_basis=?,shop_state=?,place_of_supply=?,discount_mode=?,discount_value=?,"
-                    "taxable_total=?,cgst_total=?,sgst_total=?,igst_total=?,tax_total=?,updated_at=? WHERE id=?",
+                    "taxable_total=?,cgst_total=?,sgst_total=?,igst_total=?,tax_total=?,"
+                    "qr_profile_id=?,qr_display_name_snapshot=?,qr_account_holder_snapshot=?,qr_upi_id_snapshot=?,qr_category_snapshot=?,qr_image_filename_snapshot=?,qr_selected_at=?,updated_at=? WHERE id=?",
                     (
                         sale_date, customer_id, customer_name, customer_phone, customer_address,
                         tax_res["subtotal"], tax_res["discount_amount"], tax_res["advance"], tax_res["total"],
@@ -2222,6 +2274,8 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                         tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
                         tax_res["discount_mode"], tax_res["discount_value"],
                         tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        qr_sel["qr_profile_id"], qr_sel["qr_display_name_snapshot"], qr_sel["qr_account_holder_snapshot"],
+                        qr_sel["qr_upi_id_snapshot"], qr_sel["qr_category_snapshot"], qr_sel["qr_image_filename_snapshot"], qr_sel["qr_selected_at"],
                         now_text(), sale_id,
                     ),
                 )
@@ -2236,6 +2290,7 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     "discount": tax_res["discount_amount"],
                     "advance": tax_res["advance"],
                     "notes": notes,
+                    "qr_profile": qr_sel["qr_display_name_snapshot"] or "None",
                     "items": [{"name": it["part_name_snapshot"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in updated_items],
                     "total": tax_res["total"],
                 }
@@ -2250,8 +2305,10 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
             return redirect(url_for("sales_invoice", sale_id=sale_id))
         except (ValueError, sqlite3.Error) as exc:
             flash(f"Changes could not be saved. No stock changes were applied. {exc}", "error")
+    with db_conn() as conn:
+        qr_ctx = get_qr_profiles_for_billing(conn, "Tyre Sales" if is_tyre else "Spare Parts Sales")
     tmpl = "tyre_sale_form.html" if is_tyre else "sale_form.html"
-    return render_template(tmpl, parts=parts, bill=bill, bill_items=bill_items, qty_by_part=qty_by_part, revisions=revisions)
+    return render_template(tmpl, parts=parts, bill=bill, bill_items=bill_items, qty_by_part=qty_by_part, revisions=revisions, **qr_ctx)
 
 
 @app.get("/sales/<int:sale_id>/invoice")
@@ -2361,13 +2418,15 @@ def service_new():
                 parts_cost = round(sum(ln["gross_amount"] for ln in tax_res["lines"] if ln["kind"] == "part"), 2)
                 service_cost = round(sum(ln["gross_amount"] for ln in tax_res["lines"] if ln["kind"] == "labour"), 2)
 
+                qr_sel = resolve_invoice_qr_selection(conn, request.form, "Service Bills", payment_mode)
                 customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
                 cur = conn.execute(
                     "INSERT INTO services(invoice_no,job_card_no,service_date,customer_id,customer_name,customer_phone,"
                     "vehicle_no,vehicle_model,last_km,parts_cost,service_cost,discount,advance,total,payment_mode,notes,"
                     "is_gst_bill,gst_price_basis,shop_state,place_of_supply,discount_mode,discount_value,"
-                    "taxable_total,cgst_total,sgst_total,igst_total,tax_total,created_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "taxable_total,cgst_total,sgst_total,igst_total,tax_total,"
+                    "qr_profile_id,qr_display_name_snapshot,qr_account_holder_snapshot,qr_upi_id_snapshot,qr_category_snapshot,qr_image_filename_snapshot,qr_selected_at,created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         invoice_no, job_card_no, service_date, customer_id, customer_name, customer_phone,
                         vehicle_no, vehicle_model, last_km, parts_cost, service_cost,
@@ -2376,6 +2435,8 @@ def service_new():
                         tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
                         tax_res["discount_mode"], tax_res["discount_value"],
                         tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        qr_sel["qr_profile_id"], qr_sel["qr_display_name_snapshot"], qr_sel["qr_account_holder_snapshot"],
+                        qr_sel["qr_upi_id_snapshot"], qr_sel["qr_category_snapshot"], qr_sel["qr_image_filename_snapshot"], qr_sel["qr_selected_at"],
                         now_text(),
                     ),
                 )
@@ -2430,7 +2491,9 @@ def service_new():
             return redirect(url_for("service_invoice", service_id=service_id))
         except (ValueError, sqlite3.Error) as exc:
             flash(str(exc), "error")
-    return render_template("service_form.html", parts=parts, bill=None, part_items=[], labour_items=[], customer_address="", revisions=[])
+    with db_conn() as conn:
+        qr_ctx = get_qr_profiles_for_billing(conn, "Service Bills")
+    return render_template("service_form.html", parts=parts, bill=None, part_items=[], labour_items=[], customer_address="", revisions=[], **qr_ctx)
 
 
 @app.route("/services/<int:service_id>/edit", methods=["GET", "POST"])
@@ -2596,6 +2659,7 @@ def service_edit(service_id: int):
                             ),
                         )
 
+                qr_sel = resolve_invoice_qr_selection(conn, request.form, "Service Bills", payment_mode, existing_bill=bill)
                 customer_id = find_or_create_customer(customer_name, customer_phone, customer_address_new, conn)
                 old_snapshot = {
                     "customer_name": bill["customer_name"],
@@ -2608,6 +2672,7 @@ def service_edit(service_id: int):
                     "discount": float(bill["discount"]),
                     "advance": float(bill["advance"]),
                     "notes": bill["notes"],
+                    "qr_profile": bill["qr_display_name_snapshot"] or "None",
                     "parts": [{"name": it["item_name"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in old_part_items],
                     "services": [{"name": it["item_name"], "amount": float(it["amount"])} for it in old_labour_items],
                     "total": float(bill["total"]),
@@ -2616,13 +2681,16 @@ def service_edit(service_id: int):
                     "UPDATE services SET service_date=?,customer_id=?,customer_name=?,customer_phone=?,vehicle_no=?,vehicle_model=?,last_km=?,"
                     "parts_cost=?,service_cost=?,discount=?,advance=?,total=?,payment_mode=?,notes=?,"
                     "is_gst_bill=?,gst_price_basis=?,shop_state=?,place_of_supply=?,discount_mode=?,discount_value=?,"
-                    "taxable_total=?,cgst_total=?,sgst_total=?,igst_total=?,tax_total=?,updated_at=? WHERE id=?",
+                    "taxable_total=?,cgst_total=?,sgst_total=?,igst_total=?,tax_total=?,"
+                    "qr_profile_id=?,qr_display_name_snapshot=?,qr_account_holder_snapshot=?,qr_upi_id_snapshot=?,qr_category_snapshot=?,qr_image_filename_snapshot=?,qr_selected_at=?,updated_at=? WHERE id=?",
                     (
                         service_date, customer_id, customer_name, customer_phone, vehicle_no, vehicle_model, last_km,
                         parts_cost, service_cost, tax_res["discount_amount"], tax_res["advance"], tax_res["total"], payment_mode, notes,
                         tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
                         tax_res["discount_mode"], tax_res["discount_value"],
                         tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        qr_sel["qr_profile_id"], qr_sel["qr_display_name_snapshot"], qr_sel["qr_account_holder_snapshot"],
+                        qr_sel["qr_upi_id_snapshot"], qr_sel["qr_category_snapshot"], qr_sel["qr_image_filename_snapshot"], qr_sel["qr_selected_at"],
                         now_text(), service_id,
                     ),
                 )
@@ -2641,6 +2709,7 @@ def service_edit(service_id: int):
                     "discount": tax_res["discount_amount"],
                     "advance": tax_res["advance"],
                     "notes": notes,
+                    "qr_profile": qr_sel["qr_display_name_snapshot"] or "None",
                     "parts": [{"name": it["item_name"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in new_part_items],
                     "services": [{"name": it["item_name"], "amount": float(it["amount"])} for it in new_labour_items],
                     "total": tax_res["total"],
@@ -2656,7 +2725,9 @@ def service_edit(service_id: int):
             return redirect(url_for("service_invoice", service_id=service_id))
         except (ValueError, sqlite3.Error) as exc:
             flash(f"Changes could not be saved. No stock changes were applied. {exc}", "error")
-    return render_template("service_form.html", parts=parts, bill=bill, part_items=part_items, labour_items=labour_items, customer_address=customer_address, qty_by_part=qty_by_part, revisions=revisions)
+    with db_conn() as conn:
+        qr_ctx = get_qr_profiles_for_billing(conn, "Service Bills")
+    return render_template("service_form.html", parts=parts, bill=bill, part_items=part_items, labour_items=labour_items, customer_address=customer_address, qty_by_part=qty_by_part, revisions=revisions, **qr_ctx)
 
 
 @app.get("/services/<int:service_id>/invoice")
@@ -3519,6 +3590,274 @@ def whatsapp_sync_webhook_statuses():
             updated += 1
     flash(f"Synced {updated} delivery status update(s) from webhook receiver.", "success")
     return redirect(request.referrer or url_for("whatsapp_automation_settings"))
+
+
+def get_qr_profiles_for_billing(conn: sqlite3.Connection, billing_category: str) -> dict[str, Any]:
+    rows = conn.execute("SELECT * FROM upi_qr_profiles WHERE is_active=1 ORDER BY display_name COLLATE NOCASE").fetchall()
+    relevant = []
+    for r in rows:
+        try:
+            cats = json.loads(r["categories"] or "[]")
+        except Exception:
+            cats = []
+        if not cats or billing_category in cats or "General Payments" in cats:
+            relevant.append({**dict(r), "categories_list": cats})
+    default_row = conn.execute(
+        "SELECT d.qr_profile_id FROM upi_qr_category_defaults d "
+        "JOIN upi_qr_profiles q ON q.id=d.qr_profile_id "
+        "WHERE d.category=? AND q.is_active=1",
+        (billing_category,),
+    ).fetchone()
+    if not default_row and billing_category != "General Payments":
+        default_row = conn.execute(
+            "SELECT d.qr_profile_id FROM upi_qr_category_defaults d "
+            "JOIN upi_qr_profiles q ON q.id=d.qr_profile_id "
+            "WHERE d.category='General Payments' AND q.is_active=1",
+        ).fetchone()
+    return {
+        "qr_profiles": relevant,
+        "qr_default_id": int(default_row["qr_profile_id"]) if default_row else None,
+        "qr_category": billing_category,
+    }
+
+
+def resolve_invoice_qr_selection(
+    conn: sqlite3.Connection,
+    form: Any,
+    billing_category: str,
+    payment_mode: str,
+    existing_bill: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    empty = {
+        "qr_profile_id": None,
+        "qr_display_name_snapshot": "",
+        "qr_account_holder_snapshot": "",
+        "qr_upi_id_snapshot": "",
+        "qr_category_snapshot": "",
+        "qr_image_filename_snapshot": "",
+        "qr_selected_at": "",
+    }
+    raw_choice = form.get("qr_profile_choice")
+    if raw_choice is None:
+        # Preserve existing historical QR snapshot if form didn't resubmit the field
+        if existing_bill and existing_bill["qr_profile_id"] is not None:
+            return {
+                "qr_profile_id": existing_bill["qr_profile_id"],
+                "qr_display_name_snapshot": existing_bill["qr_display_name_snapshot"] or "",
+                "qr_account_holder_snapshot": existing_bill["qr_account_holder_snapshot"] or "",
+                "qr_upi_id_snapshot": existing_bill["qr_upi_id_snapshot"] or "",
+                "qr_category_snapshot": existing_bill["qr_category_snapshot"] or "",
+                "qr_image_filename_snapshot": existing_bill["qr_image_filename_snapshot"] or "",
+                "qr_selected_at": existing_bill["qr_selected_at"] or "",
+            }
+        return empty
+
+    choice = str(raw_choice).strip()
+    if choice in ("", "none"):
+        return empty
+
+    if choice == "default":
+        if payment_mode != "UPI":
+            return empty
+        ctx = get_qr_profiles_for_billing(conn, billing_category)
+        if not ctx["qr_default_id"]:
+            return empty
+        target_id = ctx["qr_default_id"]
+    else:
+        try:
+            target_id = int(choice)
+        except ValueError:
+            raise ValueError("Invalid UPI QR selection.")
+
+    # When editing, allow keeping the already-selected profile even if it was later deactivated
+    if existing_bill and existing_bill["qr_profile_id"] == target_id:
+        return {
+            "qr_profile_id": existing_bill["qr_profile_id"],
+            "qr_display_name_snapshot": existing_bill["qr_display_name_snapshot"] or "",
+            "qr_account_holder_snapshot": existing_bill["qr_account_holder_snapshot"] or "",
+            "qr_upi_id_snapshot": existing_bill["qr_upi_id_snapshot"] or "",
+            "qr_category_snapshot": existing_bill["qr_category_snapshot"] or "",
+            "qr_image_filename_snapshot": existing_bill["qr_image_filename_snapshot"] or "",
+            "qr_selected_at": existing_bill["qr_selected_at"] or "",
+        }
+
+    prof = conn.execute("SELECT * FROM upi_qr_profiles WHERE id=? AND is_active=1", (target_id,)).fetchone()
+    if not prof:
+        raise ValueError("Selected UPI QR profile is inactive or does not exist.")
+    return {
+        "qr_profile_id": int(prof["id"]),
+        "qr_display_name_snapshot": prof["display_name"],
+        "qr_account_holder_snapshot": prof["account_holder_name"],
+        "qr_upi_id_snapshot": prof["upi_id"] or "",
+        "qr_category_snapshot": billing_category,
+        "qr_image_filename_snapshot": prof["qr_image_filename"],
+        "qr_selected_at": now_text(),
+    }
+
+
+@app.get("/upi-qr-images/<path:filename>")
+def serve_upi_qr_image(filename: str):
+    if "/" in filename or "\\" in filename or ".." in filename:
+        abort(400)
+    target = (UPI_QR_DIR / filename).resolve()
+    if target.parent != UPI_QR_DIR.resolve() or not target.is_file():
+        abort(404)
+    return send_file(target)
+
+
+@app.get("/settings/upi-qr")
+def upi_qr_management():
+    with db_conn() as conn:
+        profiles = conn.execute("SELECT * FROM upi_qr_profiles ORDER BY is_active DESC, display_name COLLATE NOCASE").fetchall()
+        defaults_rows = conn.execute("SELECT category, qr_profile_id FROM upi_qr_category_defaults").fetchall()
+        defaults_map = {r["category"]: int(r["qr_profile_id"]) for r in defaults_rows}
+        enriched = []
+        for p in profiles:
+            try:
+                cats = json.loads(p["categories"] or "[]")
+            except Exception:
+                cats = []
+            used_sales = conn.execute("SELECT COUNT(*) FROM sales WHERE qr_profile_id=?", (p["id"],)).fetchone()[0]
+            used_svc = conn.execute("SELECT COUNT(*) FROM services WHERE qr_profile_id=?", (p["id"],)).fetchone()[0]
+            enriched.append({
+                **dict(p),
+                "categories_list": cats,
+                "usage_count": int(used_sales) + int(used_svc),
+            })
+    return render_template("upi_qr_management.html", profiles=enriched, categories=UPI_QR_CATEGORIES, defaults_map=defaults_map)
+
+
+@app.post("/settings/upi-qr/new")
+def upi_qr_create():
+    try:
+        display_name = validate_label(request.form.get("display_name", ""), "QR display name", required=True, max_length=80)
+        account_holder = validate_label(request.form.get("account_holder_name", ""), "UPI account holder name", required=True, max_length=80)
+        raw_upi = request.form.get("upi_id", "").strip()
+        responsible_person = str(request.form.get("responsible_person", "") or "").strip()[:80]
+        notes = str(request.form.get("notes", "") or "").strip()[:500]
+        selected_cats = [c for c in request.form.getlist("categories") if c in UPI_QR_CATEGORIES]
+        if not selected_cats:
+            selected_cats = ["General Payments"]
+
+        filename, decoded = validate_and_save_qr_image(request.files.get("qr_image"), UPI_QR_DIR)
+        upi_id = validate_upi_id(raw_upi or decoded.get("upi_id", ""), required=False)
+        profile_code = f"QR-{uuid.uuid4().hex[:8].upper()}" if "uuid" in globals() else f"QR-{os.urandom(4).hex().upper()}"
+        with db_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO upi_qr_profiles(profile_code,display_name,account_holder_name,upi_id,decoded_uri,qr_image_filename,responsible_person,categories,is_active,notes,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,1,?,?,?)",
+                (
+                    profile_code, display_name, account_holder, upi_id, decoded.get("uri", ""),
+                    filename, responsible_person, json.dumps(selected_cats), notes, now_text(), now_text(),
+                ),
+            )
+            new_id = int(cur.lastrowid)
+            if request.form.get("set_default") == "1":
+                for cat in selected_cats:
+                    conn.execute(
+                        "INSERT INTO upi_qr_category_defaults(category, qr_profile_id) VALUES(?,?) "
+                        "ON CONFLICT(category) DO UPDATE SET qr_profile_id=excluded.qr_profile_id",
+                        (cat, new_id),
+                    )
+        msg = f"UPI QR profile '{display_name}' added."
+        if decoded.get("message") and not decoded.get("decoded"):
+            msg += f" {decoded['message']}"
+        flash(msg, "success")
+    except (ValueError, sqlite3.Error, OSError) as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("upi_qr_management"))
+
+
+@app.post("/settings/upi-qr/<int:qr_id>/edit")
+def upi_qr_edit(qr_id: int):
+    try:
+        with db_conn() as conn:
+            existing = conn.execute("SELECT * FROM upi_qr_profiles WHERE id=?", (qr_id,)).fetchone()
+            if not existing:
+                abort(404)
+            display_name = validate_label(request.form.get("display_name", ""), "QR display name", required=True, max_length=80)
+            account_holder = validate_label(request.form.get("account_holder_name", ""), "UPI account holder name", required=True, max_length=80)
+            raw_upi = request.form.get("upi_id", "").strip()
+            responsible_person = str(request.form.get("responsible_person", "") or "").strip()[:80]
+            notes = str(request.form.get("notes", "") or "").strip()[:500]
+            selected_cats = [c for c in request.form.getlist("categories") if c in UPI_QR_CATEGORIES]
+            if not selected_cats:
+                selected_cats = ["General Payments"]
+
+            filename = existing["qr_image_filename"]
+            decoded_uri = existing["decoded_uri"] or ""
+            uploaded = request.files.get("qr_image")
+            if uploaded and uploaded.filename:
+                filename, decoded = validate_and_save_qr_image(uploaded, UPI_QR_DIR)
+                if decoded.get("uri"):
+                    decoded_uri = decoded["uri"]
+                if not raw_upi and decoded.get("upi_id"):
+                    raw_upi = decoded["upi_id"]
+
+            upi_id = validate_upi_id(raw_upi, required=False)
+            conn.execute(
+                "UPDATE upi_qr_profiles SET display_name=?,account_holder_name=?,upi_id=?,decoded_uri=?,qr_image_filename=?,responsible_person=?,categories=?,notes=?,updated_at=? WHERE id=?",
+                (display_name, account_holder, upi_id, decoded_uri, filename, responsible_person, json.dumps(selected_cats), notes, now_text(), qr_id),
+            )
+        flash(f"UPI QR profile '{display_name}' updated.", "success")
+    except (ValueError, sqlite3.Error, OSError) as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("upi_qr_management"))
+
+
+@app.post("/settings/upi-qr/<int:qr_id>/toggle")
+def upi_qr_toggle(qr_id: int):
+    with db_conn() as conn:
+        row = conn.execute("SELECT * FROM upi_qr_profiles WHERE id=?", (qr_id,)).fetchone()
+        if not row:
+            abort(404)
+        new_active = 0 if row["is_active"] else 1
+        conn.execute("UPDATE upi_qr_profiles SET is_active=?, updated_at=? WHERE id=?", (new_active, now_text(), qr_id))
+        if not new_active:
+            conn.execute("DELETE FROM upi_qr_category_defaults WHERE qr_profile_id=?", (qr_id,))
+    flash(f"UPI QR '{row['display_name']}' {'restored' if new_active else 'deactivated'}.", "success")
+    return redirect(url_for("upi_qr_management"))
+
+
+@app.post("/settings/upi-qr/<int:qr_id>/delete")
+def upi_qr_delete(qr_id: int):
+    with db_conn() as conn:
+        row = conn.execute("SELECT * FROM upi_qr_profiles WHERE id=?", (qr_id,)).fetchone()
+        if not row:
+            abort(404)
+        used_sales = conn.execute("SELECT COUNT(*) FROM sales WHERE qr_profile_id=?", (qr_id,)).fetchone()[0]
+        used_svc = conn.execute("SELECT COUNT(*) FROM services WHERE qr_profile_id=?", (qr_id,)).fetchone()[0]
+        if used_sales or used_svc:
+            flash("This QR profile is referenced by existing invoices and cannot be deleted. Deactivate it instead.", "error")
+            return redirect(url_for("upi_qr_management"))
+        conn.execute("DELETE FROM upi_qr_category_defaults WHERE qr_profile_id=?", (qr_id,))
+        conn.execute("DELETE FROM upi_qr_profiles WHERE id=?", (qr_id,))
+    flash(f"UPI QR '{row['display_name']}' deleted.", "success")
+    return redirect(url_for("upi_qr_management"))
+
+
+@app.post("/settings/upi-qr/defaults")
+def upi_qr_defaults():
+    try:
+        with db_conn() as conn:
+            for cat in UPI_QR_CATEGORIES:
+                raw_id = request.form.get(f"default_{cat}", "").strip()
+                if not raw_id:
+                    conn.execute("DELETE FROM upi_qr_category_defaults WHERE category=?", (cat,))
+                    continue
+                qr_id = int(raw_id)
+                prof = conn.execute("SELECT id FROM upi_qr_profiles WHERE id=? AND is_active=1", (qr_id,)).fetchone()
+                if not prof:
+                    raise ValueError(f"Default QR for {cat} must be an active QR profile.")
+                conn.execute(
+                    "INSERT INTO upi_qr_category_defaults(category, qr_profile_id) VALUES(?,?) "
+                    "ON CONFLICT(category) DO UPDATE SET qr_profile_id=excluded.qr_profile_id",
+                    (cat, qr_id),
+                )
+        flash("Category default QR profiles saved.", "success")
+    except (ValueError, sqlite3.Error) as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("upi_qr_management"))
 
 
 @app.route("/settings/upi", methods=["GET", "POST"])

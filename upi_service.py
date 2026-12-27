@@ -3,11 +3,91 @@ from __future__ import annotations
 
 import re
 import shutil
+import uuid
 from pathlib import Path
 from typing import Any, Mapping
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
+from PIL import Image, UnidentifiedImageError
 import segno
+
+ALLOWED_QR_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+MAX_QR_FILE_BYTES = 5 * 1024 * 1024
+UPI_QR_CATEGORIES = (
+    "General Payments",
+    "Spare Parts Sales",
+    "Service Bills",
+    "Tyre Sales",
+    "Other Payments",
+)
+
+
+def validate_and_save_qr_image(file_storage: Any, dest_dir: Path) -> tuple[str, dict[str, Any]]:
+    """
+    Validate an uploaded QR image (extension, size, Pillow decode, dimensions)
+    and store the original bytes untouched under a safe unique filename.
+    """
+    if not file_storage or not getattr(file_storage, "filename", ""):
+        raise ValueError("Please choose a QR image file (PNG, JPG, JPEG, or WebP).")
+    ext = Path(file_storage.filename).suffix.lower()
+    if ext not in ALLOWED_QR_EXTENSIONS:
+        raise ValueError("Unsupported file type. Upload a PNG, JPG, JPEG, or WebP QR image.")
+
+    raw_bytes = file_storage.read()
+    if not raw_bytes:
+        raise ValueError("Uploaded QR image file is empty.")
+    if len(raw_bytes) > MAX_QR_FILE_BYTES:
+        raise ValueError("QR image is too large (maximum 5 MB).")
+
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = f"qr_{uuid.uuid4().hex[:16]}{ext}"
+    out_path = dest_dir / safe_name
+    out_path.write_bytes(raw_bytes)
+
+    try:
+        with Image.open(out_path) as im:
+            im.verify()
+        with Image.open(out_path) as im2:
+            w, h = im2.size
+        if w < 64 or h < 64 or w > 4096 or h > 4096:
+            raise ValueError("QR image dimensions must be between 64×64 and 4096×4096 pixels.")
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        out_path.unlink(missing_ok=True)
+        if isinstance(exc, ValueError):
+            raise
+        raise ValueError("The uploaded file is not a valid or readable image.") from exc
+
+    decoded = decode_upi_qr_image(out_path)
+    return safe_name, decoded
+
+
+def decode_upi_qr_image(image_path: Path) -> dict[str, Any]:
+    """Attempt offline QR decoding via OpenCV. Never invents or guesses UPI IDs."""
+    result = {"decoded": False, "uri": "", "upi_id": "", "payee_name": "", "message": ""}
+    try:
+        import cv2
+        img = cv2.imread(str(image_path))
+        if img is None:
+            result["message"] = "Could not automatically decode a UPI URI from this image. Please verify the UPI ID and account holder name manually."
+            return result
+        detector = cv2.QRCodeDetector()
+        text, _, _ = detector.detectAndDecode(img)
+        text = (text or "").strip()
+        if text.lower().startswith("upi://pay"):
+            parsed = urlparse(text)
+            qs = parse_qs(parsed.query)
+            pa = (qs.get("pa") or [""])[0].strip()
+            pn = (qs.get("pn") or [""])[0].strip()
+            result["decoded"] = True
+            result["uri"] = text
+            result["upi_id"] = pa
+            result["payee_name"] = pn
+            result["message"] = "UPI QR decoded successfully."
+            return result
+    except Exception:
+        pass
+    result["message"] = "Could not automatically decode a UPI URI from this image. Please verify the UPI ID and account holder name manually."
+    return result
 
 UPI_ID_RE = re.compile(r"^[A-Za-z0-9.\-_]{2,256}@[A-Za-z][A-Za-z0-9]{1,64}$")
 

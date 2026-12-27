@@ -393,4 +393,53 @@
       window.alert(`Could not save file: ${err && err.message ? err.message : err}`);
     }
   });
+
+  // UPI QR selector preview & auto-suggest on UPI payment mode
+  document.querySelectorAll("[data-qr-selector-panel]").forEach((panel) => {
+    const form = panel.closest("form");
+    const select = panel.querySelector("[data-qr-select]");
+    const img = panel.querySelector("[data-qr-preview-img]");
+    const holder = panel.querySelector("[data-qr-preview-holder]");
+    const note = panel.querySelector("[data-qr-preview-note]");
+    const payMode = form?.querySelector('select[name="payment_mode"]');
+    const defaultId = panel.dataset.qrDefaultId || "";
+
+    function renderQrPreview() {
+      if (!select) return;
+      let opt = select.options[select.selectedIndex];
+      if (opt && opt.value === "default" && defaultId) {
+        const targetOpt = [...select.options].find((o) => o.value === defaultId);
+        if (targetOpt) opt = targetOpt;
+      }
+      const previewUrl = opt?.dataset.preview || "";
+      const holderName = opt?.dataset.holder || "";
+      const upiId = opt?.dataset.upi || "";
+      if (previewUrl && img) {
+        img.src = previewUrl;
+        img.hidden = false;
+      } else if (img) {
+        img.hidden = true;
+        img.src = "";
+      }
+      if (holder) holder.textContent = holderName ? `Payee: ${holderName}${upiId ? ` (${upiId})` : ""}` : "No QR selected";
+      if (note) {
+        note.textContent = holderName
+          ? "Static QR: customer must verify or enter the exact bill amount in their UPI app."
+          : "When payment mode is UPI, select a QR or use the category default.";
+      }
+    }
+
+    if (payMode && select) {
+      payMode.addEventListener("change", () => {
+        if (payMode.value === "UPI" && select.value === "none" && defaultId) {
+          select.value = "default";
+        } else if (payMode.value !== "UPI" && select.value === "default") {
+          select.value = "none";
+        }
+        renderQrPreview();
+      });
+    }
+    select?.addEventListener("change", renderQrPreview);
+    renderQrPreview();
+  });
 })();

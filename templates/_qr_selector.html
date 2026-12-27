@@ -1,0 +1,44 @@
+<div class="panel form-panel" data-qr-selector-panel data-qr-default-id="{{ qr_default_id or '' }}">
+  <div class="panel-heading">
+    <div>
+      <h2>UPI Payment QR Selection</h2>
+      <p>Choose which UPI QR payment account to associate with this {{ qr_category.lower() }} bill. Selecting a QR never marks the invoice paid.</p>
+    </div>
+  </div>
+  <div class="form-grid two compact-fields" style="align-items:center">
+    <label>Select UPI QR profile
+      <select name="qr_profile_choice" data-qr-select>
+        {% set current_qr_id = bill.qr_profile_id if bill and bill.qr_profile_id else '' %}
+        <option value="none" data-preview="" data-holder="" data-upi="" {% if bill and not current_qr_id %}selected{% endif %}>No QR for this invoice</option>
+        {% if qr_default_id %}
+        <option value="default" data-default-target="{{ qr_default_id }}" {% if not bill %}data-suggest-on-upi{% endif %}>Use category default ({{ qr_category }})</option>
+        {% endif %}
+        {% for qp in qr_profiles %}
+        <option value="{{ qp.id }}"
+          data-preview="{{ url_for('serve_upi_qr_image', filename=qp.qr_image_filename) }}"
+          data-holder="{{ qp.account_holder_name }}"
+          data-upi="{{ qp.upi_id or '' }}"
+          {% if current_qr_id == qp.id %}selected{% endif %}>
+          {{ qp.display_name }} — {{ qp.account_holder_name }}{% if qp.responsible_person %} ({{ qp.responsible_person }}){% endif %}
+        </option>
+        {% endfor %}
+        {% if bill and bill.qr_profile_id and not (qr_profiles | selectattr('id', 'equalto', bill.qr_profile_id) | list) %}
+        <option value="{{ bill.qr_profile_id }}"
+          data-preview="{{ url_for('serve_upi_qr_image', filename=bill.qr_image_filename_snapshot) if bill.qr_image_filename_snapshot else '' }}"
+          data-holder="{{ bill.qr_account_holder_snapshot }}"
+          data-upi="{{ bill.qr_upi_id_snapshot }}"
+          selected>
+          {{ bill.qr_display_name_snapshot }} — {{ bill.qr_account_holder_snapshot }} (Historical / Inactive)
+        </option>
+        {% endif %}
+      </select>
+    </label>
+    <div style="display:flex;align-items:center;gap:12px" data-qr-preview-box>
+      <img data-qr-preview-img src="" alt="Selected QR preview" hidden style="width:68px;height:68px;object-fit:contain;border:1px solid #dce4f0;border-radius:8px;background:#fff;padding:3px">
+      <div>
+        <strong data-qr-preview-holder style="display:block;font-size:12px;color:#172943">No QR selected</strong>
+        <small data-qr-preview-note class="muted">When payment mode is UPI, select a QR or use the category default.</small>
+      </div>
+    </div>
+  </div>
+</div>

@@ -184,6 +184,7 @@
         </div>
         <div class="totals-row"><span>Estimated total (<span data-tax-summary-label>Without GST</span>)</span><strong id="grand-total">₹0.00</strong></div>
     </div>
+    {% include '_qr_selector.html' %}
     <div class="form-actions">
         <a class="btn btn-outline" href="{{ url_for('service_invoice', service_id=bill.id) if bill else url_for('services_list') }}">Cancel</a>
         <button class="btn btn-primary" type="submit">{{ 'Save invoice changes' if bill else 'Save service & deduct used parts' }}</button>

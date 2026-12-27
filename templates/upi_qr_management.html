@@ -1,0 +1,119 @@
+{% extends 'base.html' %}
+{% block title %}UPI Payment QR Management{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('settings') }}">Settings</a> › UPI Payment QR Management{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">OWNER SETTINGS</p>
+    <h1>UPI Payment QR Management</h1>
+    <p class="muted">Maintain unlimited UPI QR profiles for counters, employees and billing categories. Protected by Owner PIN.</p>
+  </div>
+  <div class="heading-actions">
+    <a class="btn btn-outline" href="{{ url_for('upi_payment_settings') }}">Dynamic UPI Settings →</a>
+  </div>
+</div>
+
+<div class="two-column">
+  <form method="post" action="{{ url_for('upi_qr_create') }}" enctype="multipart/form-data" class="panel form-panel">
+    <h2>Add New UPI QR Profile</h2>
+    <div class="form-grid two">
+      <label>QR display name <input name="display_name" required maxlength="80" placeholder="e.g. Service Counter UPI"></label>
+      <label>UPI account holder name <input name="account_holder_name" required maxlength="80" placeholder="e.g. SUPRITH MS"></label>
+      <label>UPI ID / VPA (optional) <input name="upi_id" maxlength="120" placeholder="Auto-decoded if present, or enter manually"></label>
+      <label>Responsible person / counter <input name="responsible_person" maxlength="80" placeholder="e.g. Owner / Service Desk"></label>
+      <label class="span-2">QR image (PNG, JPG, JPEG, WebP · max 5 MB) <input type="file" name="qr_image" accept=".png,.jpg,.jpeg,.webp" required></label>
+      <div class="span-2">
+        <span style="display:block;font-size:12px;font-weight:600;margin-bottom:6px">Categories</span>
+        <div style="display:flex;flex-wrap:wrap;gap:12px">
+          {% for cat in categories %}
+          <label class="checkbox-label"><input type="checkbox" name="categories" value="{{ cat }}" {% if cat == 'General Payments' %}checked{% endif %}><span>{{ cat }}</span></label>
+          {% endfor %}
+        </div>
+      </div>
+      <label class="span-2">Notes <input name="notes" maxlength="500" placeholder="Optional notes"></label>
+      <label class="checkbox-label span-2"><input type="checkbox" name="set_default" value="1"><span>Set as default for selected categories</span></label>
+    </div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">＋ Save QR Profile</button></div>
+  </form>
+
+  <form method="post" action="{{ url_for('upi_qr_defaults') }}" class="panel form-panel">
+    <h2>Category Default QR Settings</h2>
+    <p class="muted small-copy">Choose the default active QR profile suggested when payment mode is UPI.</p>
+    <div class="form-grid">
+      {% for cat in categories %}
+      <label>{{ cat }}
+        <select name="default_{{ cat }}">
+          <option value="">No default (ask operator to choose manually)</option>
+          {% for p in profiles if p.is_active %}
+          <option value="{{ p.id }}" {% if defaults_map.get(cat) == p.id %}selected{% endif %}>{{ p.display_name }} — {{ p.account_holder_name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      {% endfor %}
+    </div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Save Category Defaults</button></div>
+  </form>
+</div>
+
+<div class="panel" style="margin-top:18px">
+  <div class="panel-heading"><div><h2>Saved UPI QR Profiles</h2><p>{{ profiles|length }} profile(s) stored locally</p></div></div>
+  {% if profiles %}
+  <div style="display:grid;gap:14px">
+    {% for p in profiles %}
+    <div class="panel" style="border:1px solid #dce4f0;padding:14px">
+      <div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap">
+        <a href="{{ url_for('serve_upi_qr_image', filename=p.qr_image_filename) }}" target="_blank" title="Preview full QR">
+          <img src="{{ url_for('serve_upi_qr_image', filename=p.qr_image_filename) }}" alt="{{ p.display_name }}" style="width:96px;height:96px;object-fit:contain;border:1px solid #dce4f0;border-radius:8px;background:#fff;padding:4px">
+        </a>
+        <div style="flex:1;min-width:240px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong>{{ p.display_name }}</strong>
+            <span class="stock-pill {{ 'good' if p.is_active else 'low' }}">{{ 'Active' if p.is_active else 'Inactive' }}</span>
+            <small class="muted">{{ p.profile_code }} · Used on {{ p.usage_count }} invoice(s)</small>
+          </div>
+          <p class="muted small-copy" style="margin:4px 0">
+            Account Holder: <b>{{ p.account_holder_name }}</b>
+            {% if p.upi_id %} · UPI ID: <code>{{ p.upi_id }}</code>{% endif %}
+            {% if p.responsible_person %} · Person: <b>{{ p.responsible_person }}</b>{% endif %}
+          </p>
+          <p class="muted small-copy" style="margin:2px 0">Categories: {{ p.categories_list|join(', ') or 'General Payments' }} · Updated: {{ p.updated_at }}</p>
+
+          <details style="margin-top:8px">
+            <summary class="text-link" style="cursor:pointer">Edit / Replace QR Image</summary>
+            <form method="post" action="{{ url_for('upi_qr_edit', qr_id=p.id) }}" enctype="multipart/form-data" style="margin-top:10px">
+              <div class="form-grid three">
+                <label>Display name <input name="display_name" value="{{ p.display_name }}" required maxlength="80"></label>
+                <label>Account holder <input name="account_holder_name" value="{{ p.account_holder_name }}" required maxlength="80"></label>
+                <label>UPI ID <input name="upi_id" value="{{ p.upi_id }}" maxlength="120"></label>
+                <label>Responsible person <input name="responsible_person" value="{{ p.responsible_person }}" maxlength="80"></label>
+                <label class="span-2">Replace QR image (optional) <input type="file" name="qr_image" accept=".png,.jpg,.jpeg,.webp"></label>
+                <div class="span-3" style="display:flex;flex-wrap:wrap;gap:12px">
+                  {% for cat in categories %}
+                  <label class="checkbox-label"><input type="checkbox" name="categories" value="{{ cat }}" {% if cat in p.categories_list %}checked{% endif %}><span>{{ cat }}</span></label>
+                  {% endfor %}
+                </div>
+                <label class="span-3">Notes <input name="notes" value="{{ p.notes }}" maxlength="500"></label>
+              </div>
+              <div class="form-actions"><button class="btn btn-primary btn-small" type="submit">Save Changes</button></div>
+            </form>
+          </details>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <form method="post" action="{{ url_for('upi_qr_toggle', qr_id=p.id) }}">
+            <button class="btn btn-outline btn-small" type="submit">{{ 'Deactivate' if p.is_active else 'Restore Active' }}</button>
+          </form>
+          {% if p.usage_count == 0 %}
+          <form method="post" action="{{ url_for('upi_qr_delete', qr_id=p.id) }}" onsubmit="return confirm('Delete {{ p.display_name }} permanently?');">
+            <button class="btn btn-outline btn-small" type="submit">Delete</button>
+          </form>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty-state"><span>₹</span><b>No UPI QR profiles yet</b><small>Upload your first shop or counter UPI QR code on the left.</small></div>
+  {% endif %}
+</div>
+{% endblock %}

@@ -91,6 +91,8 @@
     <div class="totals-row"><span>Bill total (<span data-tax-summary-label>Without GST</span>)</span><strong id="grand-total">₹0.00</strong></div>
   </div>
 
+  {% include '_qr_selector.html' %}
+
   <div class="form-actions">
     <a class="btn btn-outline" href="{{ url_for('sales_invoice', sale_id=bill.id) if bill else url_for('tyre_sales_list') }}">Cancel</a>
     <button class="btn btn-primary" type="submit">{{ 'Save tyre sale changes' if bill else 'Save tyre sale & deduct stock' }}</button>

@@ -22,7 +22,7 @@ REQUIRED_TABLES = {
 }
 TRACKED_COUNT_TABLES = (
     "customers", "parts", "purchases", "sales", "services",
-    "stock_movements", "invoice_revisions", "whatsapp_deliveries",
+    "stock_movements", "invoice_revisions", "whatsapp_deliveries", "upi_qr_profiles",
 )
 SENSITIVE_SETTING_KEYS = ("owner_pin_hash", "owner_recovery_hash", "whatsapp_webhook_sync_token")
 
@@ -235,6 +235,16 @@ def create_structured_backup(
                 arc_name = f"invoices/{rel.as_posix()}"
                 checksums[arc_name] = _sha256_file(dest_pdf)
 
+        qr_root = data_layout.get("upi_qr_dir")
+        if qr_root and Path(qr_root).is_dir():
+            staged_qr_dir = tmp / "upi_qr_images"
+            staged_qr_dir.mkdir(parents=True, exist_ok=True)
+            for qr_file in sorted(Path(qr_root).iterdir()):
+                if qr_file.is_file():
+                    dest_qr = staged_qr_dir / qr_file.name
+                    shutil.copy2(qr_file, dest_qr)
+                    checksums[f"upi_qr_images/{qr_file.name}"] = _sha256_file(dest_qr)
+
         manifest = {
             "app_name": APP_NAME,
             "app_version": APP_VERSION,
@@ -353,6 +363,14 @@ def restore_structured_backup(
                 out_pdf = inv_dest / rel
                 out_pdf.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(pdf, out_pdf)
+
+        extracted_qr = tmp / "upi_qr_images"
+        if extracted_qr.is_dir() and data_layout.get("upi_qr_dir"):
+            qr_dest = Path(data_layout["upi_qr_dir"])
+            qr_dest.mkdir(parents=True, exist_ok=True)
+            for qr_file in extracted_qr.iterdir():
+                if qr_file.is_file():
+                    shutil.copy2(qr_file, qr_dest / qr_file.name)
 
     restored_counts = _db_record_counts(db_path)
     if restored_counts != verification["record_counts"]:

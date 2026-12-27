@@ -257,7 +257,17 @@
         <a class="btn btn-outline btn-small" href="{{ url_for('service_upi_qr', service_id=bill.id, download=1) if kind=='service' else url_for('sales_upi_qr', sale_id=bill.id, download=1) }}" data-desktop-save data-kind="png" data-filename="{{ upi_qr.filename }}">⬇ Download Payment QR</a>
         {% endif %}
       </div>
-      {% if bill.payment_mode == 'UPI' %}
+      {% if bill.qr_image_filename_snapshot %}
+        <div style="display:flex;flex-wrap:wrap;gap:18px;align-items:center;margin-bottom:14px;padding:12px;border:1px solid #dce5f2;border-radius:10px;background:#f8fbff">
+          <img src="{{ url_for('serve_upi_qr_image', filename=bill.qr_image_filename_snapshot) }}" alt="{{ bill.qr_display_name_snapshot }}" style="width:140px;height:140px;object-fit:contain;border:1px solid #dce5f2;border-radius:9px;padding:6px;background:#fff">
+          <div style="flex:1;min-width:220px">
+            <p style="margin:0 0 4px;font-size:12px"><b>Selected Payment QR: {{ bill.qr_display_name_snapshot }}</b> ({{ bill.qr_category_snapshot or 'General Payments' }})</p>
+            <p style="margin:0 0 4px;font-size:12px">Payee Account Holder: <b>{{ bill.qr_account_holder_snapshot }}</b>{% if bill.qr_upi_id_snapshot %} · UPI ID: <code>{{ bill.qr_upi_id_snapshot }}</code>{% endif %}</p>
+            <p class="muted" style="margin:0 0 6px">Static QR image: please verify or enter the payment amount (₹{{ '%.2f'|format([bill.total - bill.advance, 0]|max) }}) in your UPI app before paying.</p>
+            <p class="field-help" style="margin:0">Selecting a QR never marks an invoice as Paid. Confirm payment below only after verifying receipt.</p>
+          </div>
+        </div>
+      {% elif bill.payment_mode == 'UPI' %}
         {% if upi_qr.generated %}
         <div style="display:flex;flex-wrap:wrap;gap:18px;align-items:center;margin-bottom:14px">
           <img src="{{ url_for('service_upi_qr', service_id=bill.id) if kind=='service' else url_for('sales_upi_qr', sale_id=bill.id) }}" alt="UPI Payment QR" style="width:150px;height:150px;border:1px solid #dce5f2;border-radius:9px;padding:6px;background:#fff">
