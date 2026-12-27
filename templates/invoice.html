@@ -168,6 +168,16 @@
       </div>
       {% endif %}
 
+      <div class="wa-preview-summary" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin-bottom:12px;padding:10px 12px;background:#f7f9fc;border:1px solid #dce5f2;border-radius:8px;font-size:11px">
+        <div><span class="muted">Customer:</span> <b>{{ bill.customer_name or 'Walk-in' }}</b></div>
+        <div><span class="muted">WhatsApp:</span> <b>{{ whatsapp.phone_e164 or 'Not valid' }}</b></div>
+        <div><span class="muted">Invoice:</span> <b>{{ bill.invoice_no }}{% if rev_count > 0 %} (Rev #{{ rev_count }}){% endif %}</b></div>
+        <div><span class="muted">Total:</span> <b>₹{{ '%.2f'|format(bill.total) }}</b></div>
+        <div><span class="muted">Selected UPI Payee:</span> <b>{{ bill.qr_account_holder_snapshot or (upi_qr.payee_name if upi_qr.generated else 'None') }}</b></div>
+        <div><span class="muted">PDF Attachment:</span> <b>Ready{% if rev_count > 0 %} (Rev #{{ rev_count }}){% endif %}</b></div>
+        <div><span class="muted">QR Attachment:</span> <b>{{ 'Ready (' ~ (bill.qr_display_name_snapshot or upi_qr.mode) ~ ')' if upi_qr.generated else 'Not selected' }}</b></div>
+      </div>
+
       <form method="post" action="{{ url_for('services_whatsapp_send', service_id=bill.id) if kind=='service' else url_for('sales_whatsapp_send', sale_id=bill.id) }}" class="wa-form" id="wa-send-form">
         <div class="wa-options-row">
           <label class="checkbox-label">
@@ -210,9 +220,10 @@
       </form>
 
       <div class="notice-box" id="wa-manual-panel" hidden style="margin-top:14px">
-        <b id="wa-manual-instruction">WhatsApp is open. Please attach the invoice PDF before sending.</b>
+        <b id="wa-manual-instruction">WhatsApp is ready. Please attach the invoice PDF from the opened folder before sending.</b>
         <p id="wa-manual-qr-note" class="small-copy" style="margin:4px 0 10px"></p>
         <div class="wa-primary-actions">
+          <a class="btn btn-whatsapp btn-small" id="wa-open-whatsapp-btn" href="#" target="_blank" rel="noopener noreferrer">Open WhatsApp</a>
           <button type="button" class="btn btn-outline btn-small" id="wa-open-pdf-btn">Open Invoice PDF</button>
           <button type="button" class="btn btn-outline btn-small" id="wa-open-qr-btn" hidden>Open Payment QR</button>
           <button type="button" class="btn btn-outline btn-small" id="wa-open-folder-btn">Open Files Folder</button>
@@ -379,6 +390,8 @@
         }
         if (manualPanel) {
           document.getElementById("wa-manual-instruction").textContent = res.instruction;
+          const openWaBtn = document.getElementById("wa-open-whatsapp-btn");
+          if (openWaBtn && res.wa_url) openWaBtn.href = res.wa_url;
           const qrNote = document.getElementById("wa-manual-qr-note");
           qrNote.textContent = res.qr_note || "";
           const qrBtn = document.getElementById("wa-open-qr-btn");

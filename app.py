@@ -908,12 +908,20 @@ def get_upi_config() -> dict[str, Any]:
     }
 
 
-def prepare_invoice_attachments(kind: str, bill: Any, items: Any, rev_count: int) -> dict[str, Any]:
+def prepare_invoice_attachments(
+    kind: str,
+    bill: Any,
+    items: Any,
+    rev_count: int,
+    message_text: str | None = None,
+) -> dict[str, Any]:
     """
-    Always generate the latest saved PDF and (when payment_mode == 'UPI' & balance > 0)
-    the latest UPI QR PNG into EXPORTS_DIR, verifying filename, invoice_no, and revision.
+    Always generate the latest saved PDF and (when a QR is selected or UPI dynamic/static QR applies)
+    the latest UPI QR image into EXPORTS_DIR/Outgoing/<INVOICE_NO>/, verifying invoice_no and revision.
     """
-    EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    safe_no = "".join(ch for ch in str(bill["invoice_no"]) if ch.isalnum() or ch in ("-", "_")) or "INVOICE"
+    outgoing_dir = EXPORTS_DIR / "Outgoing" / safe_no
+    outgoing_dir.mkdir(parents=True, exist_ok=True)
     pdf_path = ensure_invoice_pdf(kind, bill, items, revision_count=rev_count)
     if not pdf_path.is_file() or pdf_path.stat().st_size == 0:
         raise RuntimeError("Generated invoice PDF is missing or empty.")
@@ -928,21 +936,57 @@ def prepare_invoice_attachments(kind: str, bill: Any, items: Any, rev_count: int
         raise RuntimeError("Generated PDF verification failed: stale revision detected.")
 
     dl_filename = invoice_pdf_filename(bill["invoice_no"], rev_count)
-    export_pdf_path = EXPORTS_DIR / dl_filename
+    export_pdf_path = outgoing_dir / dl_filename
     shutil.copy2(pdf_path, export_pdf_path)
 
-    upi_cfg = get_upi_config()
-    qr_info = generate_upi_qr_for_invoice(
-        kind=kind,
-        bill=bill,
-        upi_cfg=upi_cfg,
-        out_dir=EXPORTS_DIR,
-        static_qr_path=upi_cfg["static_qr_path"],
-        revision_count=rev_count,
-    )
+    qr_info: dict[str, Any] = {"generated": False, "reason": "none", "amount": 0.0, "path": None, "filename": "", "note": ""}
+    try:
+        qr_snap_fn = str(bill["qr_image_filename_snapshot"] or "").strip()
+    except (KeyError, IndexError, TypeError):
+        qr_snap_fn = ""
+
+    if qr_snap_fn:
+        src_qr = (UPI_QR_DIR / qr_snap_fn).resolve()
+        if src_qr.parent == UPI_QR_DIR.resolve() and src_qr.is_file() and src_qr.stat().st_size > 0:
+            ext = src_qr.suffix.lower() or ".png"
+            out_qr_name = f"UPI_Payment_QR{ext}"
+            out_qr_path = outgoing_dir / out_qr_name
+            shutil.copy2(src_qr, out_qr_path)
+            mime_map = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
+            amount_due = compute_outstanding_amount(bill)
+            holder = str(bill["qr_account_holder_snapshot"] or "").strip()
+            disp = str(bill["qr_display_name_snapshot"] or "").strip()
+            qr_info = {
+                "generated": True,
+                "mode": "library",
+                "amount": amount_due,
+                "path": out_qr_path,
+                "filename": out_qr_name,
+                "mime_type": mime_map.get(ext, "image/png"),
+                "payee_name": holder,
+                "display_name": disp,
+                "note": f"Payee: {holder or disp}. Verify or enter ₹{amount_due:.2f} in your UPI app.",
+            }
+    else:
+        upi_cfg = get_upi_config()
+        qr_info = generate_upi_qr_for_invoice(
+            kind=kind,
+            bill=bill,
+            upi_cfg=upi_cfg,
+            out_dir=outgoing_dir,
+            static_qr_path=upi_cfg["static_qr_path"],
+            revision_count=rev_count,
+        )
+
+    msg_path = outgoing_dir / "message.txt"
+    if message_text is not None:
+        msg_path.write_text(sanitize_message_text(message_text), encoding="utf-8")
+
     return {
+        "outgoing_dir": outgoing_dir,
         "pdf_path": export_pdf_path,
         "pdf_filename": dl_filename,
+        "message_path": msg_path,
         "qr": qr_info,
         "rev_count": rev_count,
     }
@@ -964,14 +1008,31 @@ def get_invoice_whatsapp_context(conn: sqlite3.Connection, kind: str, bill: Any)
 
     rev_count = get_revision_count(conn, kind, int(bill["id"]))
     upi_cfg = get_upi_config()
-    upi_qr = generate_upi_qr_for_invoice(
-        kind=kind,
-        bill=bill,
-        upi_cfg=upi_cfg,
-        out_dir=EXPORTS_DIR,
-        static_qr_path=upi_cfg["static_qr_path"],
-        revision_count=rev_count,
-    )
+    try:
+        qr_snap_fn = str(bill["qr_image_filename_snapshot"] or "").strip()
+    except (KeyError, IndexError, TypeError):
+        qr_snap_fn = ""
+    if qr_snap_fn and (UPI_QR_DIR / qr_snap_fn).is_file():
+        holder = str(bill["qr_account_holder_snapshot"] or "").strip()
+        disp = str(bill["qr_display_name_snapshot"] or "").strip()
+        upi_qr = {
+            "generated": True,
+            "mode": "library",
+            "amount": compute_outstanding_amount(bill),
+            "filename": qr_snap_fn,
+            "payee_name": holder,
+            "display_name": disp,
+            "note": f"Selected QR: {disp} ({holder}). Verify amount in UPI app.",
+        }
+    else:
+        upi_qr = generate_upi_qr_for_invoice(
+            kind=kind,
+            bill=bill,
+            upi_cfg=upi_cfg,
+            out_dir=EXPORTS_DIR,
+            static_qr_path=upi_cfg["static_qr_path"],
+            revision_count=rev_count,
+        )
     return {
         "whatsapp": share,
         "wa_deliveries": deliveries,
@@ -1116,9 +1177,10 @@ def attempt_whatsapp_delivery(
         with db_conn() as conn:
             dup_qr = _recent_duplicate_delivery(conn, kind, bill_id, rev_count, recipient, "image")
         if not dup_qr:
+            payee_label = qr_info.get("payee_name") or shop["shop_name"]
             qr_caption = (
-                f"UPI Payment QR for {bill['invoice_no']} — Amount: {format_rupees(qr_info['amount'])}. "
-                + (qr_info["note"] if qr_info.get("mode") == "static" else "Scan to pay via any UPI app.")
+                f"UPI Payment QR ({payee_label}) for {bill['invoice_no']} — Amount: {format_rupees(qr_info['amount'])}. "
+                + (qr_info["note"] if qr_info.get("mode") in ("static", "library") else "Scan to pay via any UPI app.")
             )
             with db_conn() as conn:
                 cur_qr = conn.execute(
@@ -1147,9 +1209,14 @@ def attempt_whatsapp_delivery(
             qr_result["delivery_id"] = qr_delivery_id
 
     overall_ok = bool(doc_result.get("ok")) and bool(qr_result.get("ok"))
+    partial_success = (
+        send_document and send_qr and qr_info.get("generated")
+        and (bool(doc_result.get("ok")) != bool(qr_result.get("ok")))
+    )
     errors = [e for e in (doc_result.get("error"), qr_result.get("error")) if e]
     return {
         "ok": overall_ok,
+        "partial_success": partial_success,
         "status": doc_result.get("status") if send_document else qr_result.get("status"),
         "error": "; ".join(errors),
         "media_id": doc_result.get("media_id", ""),
@@ -2817,21 +2884,23 @@ def _handle_whatsapp_prepare_manual(kind: str, bill_id: int):
     if not share["valid"]:
         return jsonify({"ok": False, "error": share["error"]}), 400
 
-    att = prepare_invoice_attachments(kind, bill, items, rev_count)
     final_message = sanitize_message_text(custom_message) if custom_message else share["message"]
+    att = prepare_invoice_attachments(kind, bill, items, rev_count, message_text=final_message)
     wa_url = build_wa_me_url(share["wa_digits"], final_message)
 
     qr = att["qr"]
     has_qr = bool(qr.get("generated"))
     instruction = (
-        "WhatsApp is open. Please attach the invoice PDF and payment QR image before sending."
+        "WhatsApp is ready. Please attach the invoice PDF and UPI payment QR image from the opened folder before sending."
         if has_qr
-        else "WhatsApp is open. Please attach the invoice PDF before sending."
+        else "WhatsApp is ready. Please attach the invoice PDF from the opened folder before sending."
     )
     return jsonify({
         "ok": True,
         "wa_url": wa_url,
         "message": final_message,
+        "outgoing_dir": str(att["outgoing_dir"]),
+        "message_path": str(att["message_path"]),
         "pdf_path": str(att["pdf_path"]),
         "pdf_filename": att["pdf_filename"],
         "pdf_url": url_for("service_pdf" if kind == "service" else "sales_pdf", **({"service_id": bill_id} if kind == "service" else {"sale_id": bill_id})),
@@ -2920,6 +2989,8 @@ def _handle_whatsapp_send(kind: str, bill_id: int):
     )
     if result.get("ok"):
         flash("Invoice PDF sent via WhatsApp Business Cloud API. Waiting for delivery confirmation.", "success")
+    elif result.get("partial_success"):
+        flash(f"Partial WhatsApp delivery: one attachment succeeded while another failed ({result.get('error')}). Use Retry on the failed item below.", "info")
     else:
         flash(f"WhatsApp PDF delivery failed: {result.get('error')}", "error")
     return redirect(url_for(redirect_endpoint, **id_kw))

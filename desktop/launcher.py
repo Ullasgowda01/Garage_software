@@ -118,22 +118,23 @@ class DesktopBridge:
                 return {"ok": False, "error": data.get("error") or "Could not prepare WhatsApp files."}
 
             pdf_path = Path(data["pdf_path"]).resolve()
-            if pdf_path.parent != self.exports_dir or not pdf_path.is_file():
+            if not pdf_path.is_relative_to(self.exports_dir.resolve()) or not pdf_path.is_file():
                 return {"ok": False, "error": "Generated invoice PDF could not be verified."}
             self._approved_saved_files.add(pdf_path)
 
             qr_path_str = data.get("qr_path") or ""
             if qr_path_str:
                 qr_path = Path(qr_path_str).resolve()
-                if qr_path.parent == self.exports_dir and qr_path.is_file():
+                if qr_path.is_relative_to(self.exports_dir.resolve()) and qr_path.is_file():
                     self._approved_saved_files.add(qr_path)
 
             self._copy_to_clipboard(data.get("message", ""))
             # Open WhatsApp chat in default browser / WhatsApp Desktop
             import webbrowser
             webbrowser.open(data["wa_url"])
-            # Open Windows Explorer with the PDF (and QR in same exports folder) selected
-            _open_in_os(pdf_path, select_folder=True)
+            # Open Windows Explorer in the invoice's Outgoing folder
+            outgoing_dir = Path(data.get("outgoing_dir") or pdf_path.parent).resolve()
+            _open_in_os(outgoing_dir, select_folder=False)
             self.logger.info("Prepared manual WhatsApp share for %s #%s (has_qr=%s)", kind, bill_id, data.get("has_qr"))
             return data
         except Exception as exc:
@@ -142,7 +143,7 @@ class DesktopBridge:
 
     def open_export_file(self, file_path: str) -> dict[str, Any]:
         target = Path(str(file_path)).resolve()
-        if (target.parent != self.exports_dir and target not in self._approved_saved_files) or not target.is_file():
+        if (not target.is_relative_to(self.exports_dir.resolve()) and target not in self._approved_saved_files) or not target.is_file():
             return {"ok": False, "error": "File is not available."}
         _open_in_os(target, select_folder=False)
         return {"ok": True}
@@ -150,8 +151,8 @@ class DesktopBridge:
     def open_exports_folder(self, file_path: str = "") -> dict[str, Any]:
         if file_path:
             target = Path(str(file_path)).resolve()
-            if (target.parent == self.exports_dir or target in self._approved_saved_files) and target.exists():
-                _open_in_os(target, select_folder=True)
+            if (target.is_relative_to(self.exports_dir.resolve()) or target in self._approved_saved_files) and target.exists():
+                _open_in_os(target, select_folder=target.is_file())
                 return {"ok": True}
         _open_in_os(self.exports_dir, select_folder=False)
         return {"ok": True}

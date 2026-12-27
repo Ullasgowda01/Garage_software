@@ -133,6 +133,12 @@ def build_whatsapp_message(
     lines.append(f"Invoice Total: {format_rupees(total)}")
     if include_balance_due:
         lines.append(f"Balance Due: {format_rupees(balance_due)}")
+    try:
+        qr_holder = str(bill["qr_account_holder_snapshot"] or "").strip()
+    except (KeyError, IndexError, TypeError):
+        qr_holder = ""
+    if qr_holder:
+        lines.append(f"Payment Account: {qr_holder}")
     lines.extend([
         "",
         "Thank you for choosing us.",

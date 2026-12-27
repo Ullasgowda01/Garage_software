@@ -98,7 +98,7 @@ class UpiAndWhatsAppSharingTests(unittest.TestCase):
         qr_path = Path(data["qr_path"])
         self.assertTrue(qr_path.is_file())
         self.assertTrue(qr_path.read_bytes().startswith(b"\x89PNG"))
-        self.assertIn("attach the invoice PDF and payment QR image", data["instruction"])
+        self.assertIn("attach the invoice PDF and UPI payment QR image", data["instruction"])
 
         # Verify URI amount = 4000.00 and QR generation never marks invoice as Paid
         uri = upi_service.build_upi_payment_uri(
