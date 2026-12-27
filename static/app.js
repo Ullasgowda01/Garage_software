@@ -53,12 +53,12 @@
     const preview = form.querySelector("[data-discount-preview]");
     if (preview) preview.textContent = mode === "percent" ? `Discount (${discVal}%): ${money(discAmt)}` : `Discount: ${money(discAmt)}`;
 
-    const gstSelect = form.querySelector("[data-gst-bill-toggle]");
-    const isGst = gstSelect ? gstSelect.value === "1" : false;
+    const gstSelect = form.querySelector("[data-gst-bill-toggle], [data-doc-type-select]");
+    const isGst = gstSelect ? (gstSelect.value === "1" || gstSelect.value === "GST Tax Invoice") : false;
     const basisEl = form.querySelector("[data-price-basis]");
     const basis = basisEl ? basisEl.value : "exclusive";
     const labelEl = form.querySelector("[data-tax-summary-label]");
-    if (labelEl) labelEl.textContent = isGst ? `GST Invoice · ${basis}` : "Without GST";
+    if (labelEl) labelEl.textContent = isGst ? `GST Tax Invoice · ${basis}` : (gstSelect?.value || "Without GST");
 
     let total = 0;
     if (!isGst || basis === "inclusive") {

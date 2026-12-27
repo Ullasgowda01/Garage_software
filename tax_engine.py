@@ -168,11 +168,14 @@ def calculate_invoice_taxes(
         tax_class = str(ln.get("tax_classification") or "Taxable").strip()
         raw_gst = Decimal(str(ln.get("gst_rate") or 0))
         eff_gst = raw_gst if (is_gst_bill and tax_class == "Taxable" and raw_gst > Decimal("0")) else Decimal("0.00")
+        line_basis = str(ln.get("price_basis") or "").strip().lower()
+        if line_basis not in ("exclusive", "inclusive"):
+            line_basis = basis
 
         if not is_gst_bill or eff_gst == Decimal("0.00"):
             taxable_d = net_d
             gst_d = Decimal("0.00")
-        elif basis == "inclusive":
+        elif line_basis == "inclusive":
             divisor = Decimal("1") + (eff_gst / Decimal("100"))
             taxable_d = (net_d / divisor).quantize(TWO_PLACES, rounding=ROUND_HALF_UP)
             gst_d = net_d - taxable_d
@@ -200,6 +203,7 @@ def calculate_invoice_taxes(
 
         computed_lines.append({
             **ln,
+            "price_basis": line_basis,
             "gross_amount": float(gross_d),
             "discount_alloc": float(alloc_d),
             "taxable_value": float(taxable_d),

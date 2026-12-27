@@ -63,9 +63,17 @@
       </table>
     </div>
     <div class="form-grid three compact-fields">
-      <label>Billing type<select name="is_gst_bill" data-gst-bill-toggle>
-        <option value="0" {% if not bill or not bill.is_gst_bill %}selected{% endif %}>Without GST</option>
-        <option value="1" {% if bill and bill.is_gst_bill %}selected{% endif %}>GST Invoice</option>
+      <label>Document type<select name="document_type" data-doc-type-select>
+        <option value="Non-GST Invoice" {% if bill and bill.document_type == 'Non-GST Invoice' %}selected{% endif %}>Non-GST Invoice</option>
+        <option value="Bill of Supply" {% if bill and bill.document_type == 'Bill of Supply' %}selected{% endif %}>Bill of Supply</option>
+        <option value="GST Tax Invoice" {% if bill and bill.document_type == 'GST Tax Invoice' %}selected{% endif %}>GST Tax Invoice</option>
+      </select></label>
+      <label>Customer GSTIN (optional)<input name="customer_gstin" maxlength="15" pattern="[0-9A-Za-z]{15}" value="{{ bill.customer_gstin if bill else '' }}" placeholder="e.g. 29ABCDE1234F1Z5"></label>
+      <label>Customer state<select name="customer_state">
+        <option value="">Same as shop ({{ shop_state }})</option>
+        {% for st in indian_states %}
+        <option value="{{ st }}" {% if bill and bill.customer_state == st %}selected{% endif %}>{{ st }}</option>
+        {% endfor %}
       </select></label>
       <label>Place of supply<select name="place_of_supply" data-place-of-supply>
         {% for st in indian_states %}
@@ -76,13 +84,15 @@
         <option value="exclusive" {% if (bill and bill.gst_price_basis == 'exclusive') or (not bill and gst_price_basis == 'exclusive') %}selected{% endif %}>Selling prices exclude GST</option>
         <option value="inclusive" {% if (bill and bill.gst_price_basis == 'inclusive') or (not bill and gst_price_basis == 'inclusive') %}selected{% endif %}>Selling prices include GST</option>
       </select></label>
+      <label>Delivery address (optional)<input name="delivery_address" maxlength="300" value="{{ bill.delivery_address if bill else '' }}" placeholder="If different from billing address"></label>
       <label>Discount mode<select name="discount_mode" data-discount-mode>
         <option value="amount" {% if not bill or (bill.discount_mode or 'amount') == 'amount' %}selected{% endif %}>Fixed Amount (₹)</option>
         <option value="percent" {% if bill and bill.discount_mode == 'percent' %}selected{% endif %}>Percentage (%)</option>
       </select></label>
       <label>Discount value<input name="discount_value" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(bill.discount_value if bill and bill.discount_value else (bill.discount if bill else 0)) }}" data-discount><small class="field-help" data-discount-preview>Discount: ₹0.00</small></label>
       <label>Advance received (₹)<input name="advance" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(bill.advance) if bill else '0' }}"></label>
-      <label class="span-3">Notes<input name="notes" maxlength="500" value="{{ bill.notes if bill else '' }}" placeholder="Optional"></label>
+      <label class="checkbox-label"><input type="checkbox" name="reverse_charge" value="1" {% if bill and bill.reverse_charge %}checked{% endif %}><span>Reverse charge applicable</span></label>
+      <label class="span-2">Notes<input name="notes" maxlength="500" value="{{ bill.notes if bill else '' }}" placeholder="Optional"></label>
     </div>
     <div class="totals-row"><span>Bill total (<span data-tax-summary-label>Without GST</span>)</span><strong id="grand-total">₹0.00</strong></div>
   </div>

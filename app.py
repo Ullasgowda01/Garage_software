@@ -667,20 +667,90 @@ def validate_indian_state(value: Any, label: str = "State", required: bool = Fal
     raise ValueError(f"Select a valid Indian state or union territory for {label.lower()}.")
 
 
+ALLOWED_DOCUMENT_TYPES = ("GST Tax Invoice", "Bill of Supply", "Non-GST Invoice")
+
+
+def validate_document_type_eligibility(
+    doc_type: str,
+    line_inputs: list[dict[str, Any]],
+) -> tuple[str, bool]:
+    """
+    Enforce GST document-type eligibility based on business registration & item classifications.
+    Returns (normalized_document_type, is_gst_bill).
+    """
+    reg_type = get_setting("gst_registration_type", "Regular").strip() or "Regular"
+    gst_reg = get_setting("gst_registered", "0") == "1"
+    shop_gstin = get_setting("gstin", "").strip()
+    shop_state = get_setting("shop_state", "").strip()
+
+    has_taxable = any(str(ln.get("tax_classification") or "Taxable") == "Taxable" for ln in line_inputs)
+    has_unconfigured = any(
+        str(ln.get("tax_classification") or "") == "Not yet configured"
+        or str(ln.get("tax_config_status") or "") == "GST configuration required"
+        for ln in line_inputs
+    )
+
+    if doc_type == "GST Tax Invoice":
+        if not gst_reg or reg_type in ("Composition", "Unregistered"):
+            raise ValueError(
+                f"Business GST registration is '{reg_type}' (or unregistered). Only a Regular GST-registered business can issue a GST Tax Invoice."
+            )
+        if not shop_gstin or not shop_state:
+            raise ValueError("Configure Shop GSTIN and State in Business GST Configuration before issuing a GST Tax Invoice.")
+        if has_unconfigured:
+            raise ValueError("One or more selected items have 'GST configuration required'. Configure their GST rate before issuing a GST Tax Invoice.")
+        if not has_taxable:
+            raise ValueError("All selected items are Exempt / Nil-rated / Non-GST. Use 'Bill of Supply' instead of 'GST Tax Invoice'.")
+        return "GST Tax Invoice", True
+
+    if doc_type == "Bill of Supply":
+        if reg_type == "Unregistered" or not gst_reg:
+            raise ValueError("An unregistered business should issue a Non-GST Invoice, not a GST Bill of Supply.")
+        if reg_type == "Regular" and has_taxable:
+            raise ValueError("A Regular GST-registered business cannot suppress GST on taxable supplies using a Bill of Supply. Select 'GST Tax Invoice'.")
+        return "Bill of Supply", False
+
+    if doc_type == "Non-GST Invoice":
+        if gst_reg and reg_type == "Regular" and has_taxable:
+            raise ValueError("A Regular GST-registered business cannot issue a Non-GST Invoice for taxable supplies. Select 'GST Tax Invoice'.")
+        return "Non-GST Invoice", False
+
+    raise ValueError("Select a valid document type (GST Tax Invoice, Bill of Supply, or Non-GST Invoice).")
+
+
 def _extract_discount_and_gst_params(form: Any, default_is_gst: bool = False, default_basis: str | None = None, default_pos: str | None = None) -> dict[str, Any]:
+    explicit_doc = (form.get("document_type") or "").strip()
     raw_gst = form.get("is_gst_bill")
-    if raw_gst is None:
-        is_gst_bill = default_is_gst
+    if explicit_doc:
+        if explicit_doc not in ALLOWED_DOCUMENT_TYPES:
+            raise ValueError("Select a valid document type.")
+        is_gst_bill = explicit_doc == "GST Tax Invoice"
+        document_type = explicit_doc
+        strict_doc_check = True
     else:
-        is_gst_bill = str(raw_gst).strip().lower() in ("1", "true", "gst", "yes", "on")
+        if raw_gst is None:
+            is_gst_bill = default_is_gst
+        else:
+            is_gst_bill = str(raw_gst).strip().lower() in ("1", "true", "gst", "yes", "on")
+        document_type = "GST Tax Invoice" if is_gst_bill else "Non-GST Invoice"
+        strict_doc_check = False
 
     price_basis = (form.get("gst_price_basis") or default_basis or get_setting("gst_price_basis", "exclusive")).strip().lower()
     if price_basis not in ("exclusive", "inclusive"):
         price_basis = "exclusive"
 
     shop_state = get_setting("shop_state", "Karnataka").strip()
-    pos_raw = (form.get("place_of_supply") or default_pos or shop_state).strip()
+    customer_state = validate_indian_state(form.get("customer_state", ""), "Customer state") if str(form.get("customer_state", "") or "").strip() else ""
+    pos_raw = (form.get("place_of_supply") or default_pos or customer_state or shop_state).strip()
     place_of_supply = validate_indian_state(pos_raw, "Place of supply", required=is_gst_bill) if pos_raw else ""
+    customer_gstin = validate_gstin(form.get("customer_gstin", ""))
+    delivery_address = str(form.get("delivery_address", "") or "").strip()[:300]
+    supply_type = "B2B" if customer_gstin else (str(form.get("supply_type", "B2C") or "B2C").strip().upper())
+    if supply_type not in ("B2B", "B2C"):
+        supply_type = "B2C"
+    reverse_charge = 1 if form.get("reverse_charge") == "1" else 0
+    seller_gstin = get_setting("gstin", "").strip()
+
     if is_gst_bill:
         reg_type = get_setting("gst_registration_type", "Regular").strip() or "Regular"
         gst_reg = get_setting("gst_registered", "0") == "1"
@@ -700,9 +770,17 @@ def _extract_discount_and_gst_params(form: Any, default_is_gst: bool = False, de
     discount_value = amount_value(raw_disc_val, "Discount")
     return {
         "is_gst_bill": is_gst_bill,
+        "document_type": document_type,
+        "strict_doc_check": strict_doc_check,
         "price_basis": price_basis,
         "shop_state": shop_state,
+        "customer_state": customer_state,
         "place_of_supply": place_of_supply,
+        "customer_gstin": customer_gstin,
+        "delivery_address": delivery_address,
+        "supply_type": supply_type,
+        "reverse_charge": reverse_charge,
+        "seller_gstin": seller_gstin,
         "discount_mode": discount_mode,
         "discount_value": discount_value,
     }
@@ -858,6 +936,22 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN igst_total REAL NOT NULL DEFAULT 0")
             if "tax_total" not in p_cols:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN tax_total REAL NOT NULL DEFAULT 0")
+            if "document_type" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN document_type TEXT NOT NULL DEFAULT 'Non-GST Invoice'")
+            if "seller_gstin" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN seller_gstin TEXT NOT NULL DEFAULT ''")
+            if "customer_gstin" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN customer_gstin TEXT NOT NULL DEFAULT ''")
+            if "customer_state" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN customer_state TEXT NOT NULL DEFAULT ''")
+            if "delivery_address" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN delivery_address TEXT NOT NULL DEFAULT ''")
+            if "supply_type" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN supply_type TEXT NOT NULL DEFAULT 'B2C'")
+            if "reverse_charge" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN reverse_charge INTEGER NOT NULL DEFAULT 0")
+            if "cess_total" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN cess_total REAL NOT NULL DEFAULT 0")
             if "qr_profile_id" not in p_cols:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN qr_profile_id INTEGER REFERENCES upi_qr_profiles(id)")
             if "qr_display_name_snapshot" not in p_cols:
@@ -892,6 +986,14 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN igst_amount REAL NOT NULL DEFAULT 0")
             if "line_total" not in l_cols:
                 conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN line_total REAL NOT NULL DEFAULT 0")
+            if "price_basis" not in l_cols:
+                conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN price_basis TEXT NOT NULL DEFAULT 'exclusive'")
+            if "cess_amount" not in l_cols:
+                conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN cess_amount REAL NOT NULL DEFAULT 0")
+            if "override_reason" not in l_cols:
+                conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN override_reason TEXT NOT NULL DEFAULT ''")
+            if "unit_snapshot" not in l_cols:
+                conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN unit_snapshot TEXT NOT NULL DEFAULT 'pcs'")
 
         # Existing populated databases should not be blocked by first-time setup wizard
         has_existing_data = (
@@ -2358,6 +2460,7 @@ def _sale_new_impl(channel: str = "general"):
                     before = float(part["qty"])
                     if qty > before:
                         raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
+                    p_basis = (part["selling_price_basis"] or "inherit").strip().lower()
                     line_inputs.append({
                         "part": part,
                         "part_id": part_id,
@@ -2366,10 +2469,18 @@ def _sale_new_impl(channel: str = "general"):
                         "gst_rate": float(part["gst_rate"] or 0),
                         "hsn_code": part["hsn_code"] or "",
                         "tax_classification": part["tax_classification"] or "Taxable",
+                        "tax_config_status": part["tax_config_status"] or "Configured",
+                        "price_basis": "" if p_basis == "inherit" else p_basis,
                     })
+                if tax_params["strict_doc_check"]:
+                    doc_type, eff_is_gst = validate_document_type_eligibility(tax_params["document_type"], line_inputs)
+                else:
+                    doc_type, eff_is_gst = tax_params["document_type"], tax_params["is_gst_bill"]
+                    if eff_is_gst:
+                        validate_document_type_eligibility("GST Tax Invoice", line_inputs)
                 tax_res = calculate_invoice_taxes(
                     line_inputs,
-                    is_gst_bill=tax_params["is_gst_bill"],
+                    is_gst_bill=eff_is_gst,
                     price_basis=tax_params["price_basis"],
                     shop_state=tax_params["shop_state"],
                     place_of_supply=tax_params["place_of_supply"],
@@ -2384,8 +2495,9 @@ def _sale_new_impl(channel: str = "general"):
                     "subtotal,discount,advance,total,payment_mode,sale_channel,notes,"
                     "is_gst_bill,gst_price_basis,shop_state,place_of_supply,discount_mode,discount_value,"
                     "taxable_total,cgst_total,sgst_total,igst_total,tax_total,"
+                    "document_type,seller_gstin,customer_gstin,customer_state,delivery_address,supply_type,reverse_charge,"
                     "qr_profile_id,qr_display_name_snapshot,qr_account_holder_snapshot,qr_upi_id_snapshot,qr_category_snapshot,qr_image_filename_snapshot,qr_selected_at,created_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         invoice_no, sale_date, customer_id, customer_name, customer_phone, customer_address,
                         tax_res["subtotal"], tax_res["discount_amount"], tax_res["advance"], tax_res["total"],
@@ -2393,6 +2505,8 @@ def _sale_new_impl(channel: str = "general"):
                         tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
                         tax_res["discount_mode"], tax_res["discount_value"],
                         tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        doc_type, tax_params["seller_gstin"], tax_params["customer_gstin"], tax_params["customer_state"],
+                        tax_params["delivery_address"], tax_params["supply_type"], tax_params["reverse_charge"],
                         qr_sel["qr_profile_id"], qr_sel["qr_display_name_snapshot"], qr_sel["qr_account_holder_snapshot"],
                         qr_sel["qr_upi_id_snapshot"], qr_sel["qr_category_snapshot"], qr_sel["qr_image_filename_snapshot"], qr_sel["qr_selected_at"],
                         now_text(),
@@ -2408,19 +2522,21 @@ def _sale_new_impl(channel: str = "general"):
                     after = round(before - qty, 3)
                     conn.execute(
                         "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,"
-                        "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total,price_basis,unit_snapshot) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             sale_id, part_id, part["part_no"], part["name"], qty, rate, ln["gross_amount"],
                             ln["gst_rate"], ln["hsn_code"], ln["tax_classification"],
                             ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
+                            ln.get("price_basis", tax_params["price_basis"]), part["unit"] or "pcs",
                         ),
                     )
                     conn.execute("UPDATE parts SET qty=?,updated_at=? WHERE id=?", (after, now_text(), part_id))
                     record_stock_movement(conn, part_id, "SALE", invoice_no, -qty, before, after, "Sold to customer", sale_date)
                 bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
                 items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
-            ensure_invoice_pdf("sales", bill, items, revision_count=0)
+            if not bill["is_gst_bill"]:
+                ensure_invoice_pdf("sales", bill, items, revision_count=0)
             flash(f"Sales invoice {invoice_no} created. Stock deducted automatically.", "success")
             if get_setting("whatsapp_auto_send", "0") == "1" and whatsapp_consent and customer_phone:
                 wa_res = attempt_whatsapp_delivery(
@@ -2540,10 +2656,13 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     # Preserve historical item GST rate if part was already on this invoice
                     if part_id in old_gst_by_part:
                         item_gst, item_hsn, item_tc = old_gst_by_part[part_id]
+                        item_cfg_status = "Configured"
                     else:
                         item_gst = float(part["gst_rate"] or 0)
                         item_hsn = part["hsn_code"] or ""
                         item_tc = part["tax_classification"] or "Taxable"
+                        item_cfg_status = part["tax_config_status"] or "Configured"
+                    p_basis = (part["selling_price_basis"] or "inherit").strip().lower()
                     line_inputs.append({
                         "part": part,
                         "part_id": part_id,
@@ -2552,10 +2671,18 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                         "gst_rate": item_gst,
                         "hsn_code": item_hsn,
                         "tax_classification": item_tc,
+                        "tax_config_status": item_cfg_status,
+                        "price_basis": "" if p_basis == "inherit" else p_basis,
                     })
+                if tax_params["strict_doc_check"]:
+                    doc_type, eff_is_gst = validate_document_type_eligibility(tax_params["document_type"], line_inputs)
+                else:
+                    doc_type, eff_is_gst = tax_params["document_type"], tax_params["is_gst_bill"]
+                    if eff_is_gst:
+                        validate_document_type_eligibility("GST Tax Invoice", line_inputs)
                 tax_res = calculate_invoice_taxes(
                     line_inputs,
-                    is_gst_bill=tax_params["is_gst_bill"],
+                    is_gst_bill=eff_is_gst,
                     price_basis=tax_params["price_basis"],
                     shop_state=tax_params["shop_state"],
                     place_of_supply=tax_params["place_of_supply"],
@@ -2577,12 +2704,13 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     after = round(before - qty, 3)
                     conn.execute(
                         "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,"
-                        "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total,price_basis,unit_snapshot) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             sale_id, part_id, part["part_no"], part["name"], qty, rate, ln["gross_amount"],
                             ln["gst_rate"], ln["hsn_code"], ln["tax_classification"],
                             ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
+                            ln.get("price_basis", tax_params["price_basis"]), part["unit"] or "pcs",
                         ),
                     )
                     conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (after, now_text(), part_id))
@@ -2608,6 +2736,7 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     "subtotal=?,discount=?,advance=?,total=?,payment_mode=?,notes=?,"
                     "is_gst_bill=?,gst_price_basis=?,shop_state=?,place_of_supply=?,discount_mode=?,discount_value=?,"
                     "taxable_total=?,cgst_total=?,sgst_total=?,igst_total=?,tax_total=?,"
+                    "document_type=?,seller_gstin=?,customer_gstin=?,customer_state=?,delivery_address=?,supply_type=?,reverse_charge=?,"
                     "qr_profile_id=?,qr_display_name_snapshot=?,qr_account_holder_snapshot=?,qr_upi_id_snapshot=?,qr_category_snapshot=?,qr_image_filename_snapshot=?,qr_selected_at=?,updated_at=? WHERE id=?",
                     (
                         sale_date, customer_id, customer_name, customer_phone, customer_address,
@@ -2616,6 +2745,8 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                         tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
                         tax_res["discount_mode"], tax_res["discount_value"],
                         tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        doc_type, tax_params["seller_gstin"], tax_params["customer_gstin"], tax_params["customer_state"],
+                        tax_params["delivery_address"], tax_params["supply_type"], tax_params["reverse_charge"],
                         qr_sel["qr_profile_id"], qr_sel["qr_display_name_snapshot"], qr_sel["qr_account_holder_snapshot"],
                         qr_sel["qr_upi_id_snapshot"], qr_sel["qr_category_snapshot"], qr_sel["qr_image_filename_snapshot"], qr_sel["qr_selected_at"],
                         now_text(), sale_id,
@@ -2639,7 +2770,8 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                 prev_rev = get_revision_count(conn, "sales", sale_id)
                 rev_no = record_revision(conn, "sales", sale_id, invoice_no, old_snapshot, new_snapshot, float(bill["total"]), tax_res["total"])
 
-            ensure_invoice_pdf("sales", updated_bill, updated_items, revision_count=rev_no)
+            if not updated_bill["is_gst_bill"]:
+                ensure_invoice_pdf("sales", updated_bill, updated_items, revision_count=rev_no)
             if rev_no > prev_rev:
                 flash("Invoice updated successfully. PDF regenerated successfully.", "success")
             else:
@@ -2672,6 +2804,9 @@ def sales_pdf(sale_id: int):
         bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
         if not bill:
             abort(404)
+        if bill["is_gst_bill"]:
+            flash("GST Tax Invoice PDF generation is awaiting final approved GST PDF layout.", "info")
+            return redirect(url_for("sales_invoice", sale_id=sale_id))
         items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
         rev_count = get_revision_count(conn, "sales", sale_id)
     pdf_path = ensure_invoice_pdf("sales", bill, items, revision_count=rev_count)
@@ -2727,6 +2862,7 @@ def service_new():
                     before = float(part["qty"])
                     if qty > before:
                         raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
+                    p_basis = (part["selling_price_basis"] or "inherit").strip().lower()
                     line_inputs.append({
                         "kind": "part",
                         "part": part,
@@ -2736,20 +2872,30 @@ def service_new():
                         "gst_rate": float(part["gst_rate"] or 0),
                         "hsn_code": part["hsn_code"] or "",
                         "tax_classification": part["tax_classification"] or "Taxable",
+                        "tax_config_status": part["tax_config_status"] or "Configured",
+                        "price_basis": "" if p_basis == "inherit" else p_basis,
                     })
                 for name, amount, lgst in labour_rows:
+                    sc_row = conn.execute("SELECT sac_code, tax_classification FROM service_charges_master WHERE LOWER(service_name)=LOWER(?)", (name,)).fetchone()
                     line_inputs.append({
                         "kind": "labour",
                         "item_name": name,
                         "qty": 1,
                         "rate": amount,
                         "gst_rate": lgst,
-                        "hsn_code": "",
-                        "tax_classification": "Taxable",
+                        "hsn_code": sc_row["sac_code"] if sc_row else "",
+                        "tax_classification": sc_row["tax_classification"] if sc_row else "Taxable",
+                        "tax_config_status": "Configured",
                     })
+                if tax_params["strict_doc_check"]:
+                    doc_type, eff_is_gst = validate_document_type_eligibility(tax_params["document_type"], line_inputs)
+                else:
+                    doc_type, eff_is_gst = tax_params["document_type"], tax_params["is_gst_bill"]
+                    if eff_is_gst:
+                        validate_document_type_eligibility("GST Tax Invoice", line_inputs)
                 tax_res = calculate_invoice_taxes(
                     line_inputs,
-                    is_gst_bill=tax_params["is_gst_bill"],
+                    is_gst_bill=eff_is_gst,
                     price_basis=tax_params["price_basis"],
                     shop_state=tax_params["shop_state"],
                     place_of_supply=tax_params["place_of_supply"],
@@ -2775,8 +2921,9 @@ def service_new():
                     "vehicle_no,vehicle_model,last_km,parts_cost,service_cost,discount,advance,total,payment_mode,notes,"
                     "is_gst_bill,gst_price_basis,shop_state,place_of_supply,discount_mode,discount_value,"
                     "taxable_total,cgst_total,sgst_total,igst_total,tax_total,"
+                    "document_type,seller_gstin,customer_gstin,customer_state,delivery_address,supply_type,reverse_charge,"
                     "qr_profile_id,qr_display_name_snapshot,qr_account_holder_snapshot,qr_upi_id_snapshot,qr_category_snapshot,qr_image_filename_snapshot,qr_selected_at,job_card_id,created_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         invoice_no, job_card_no, service_date, customer_id, customer_name, customer_phone,
                         vehicle_no, vehicle_model, last_km, parts_cost, service_cost,
@@ -2785,6 +2932,8 @@ def service_new():
                         tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
                         tax_res["discount_mode"], tax_res["discount_value"],
                         tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        doc_type, tax_params["seller_gstin"], tax_params["customer_gstin"], tax_params["customer_state"],
+                        tax_params["delivery_address"], tax_params["supply_type"], tax_params["reverse_charge"],
                         qr_sel["qr_profile_id"], qr_sel["qr_display_name_snapshot"], qr_sel["qr_account_holder_snapshot"],
                         qr_sel["qr_upi_id_snapshot"], qr_sel["qr_category_snapshot"], qr_sel["qr_image_filename_snapshot"], qr_sel["qr_selected_at"],
                         linked_jc_id, now_text(),
@@ -2833,7 +2982,8 @@ def service_new():
                         )
                 bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
                 items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
-            ensure_invoice_pdf("service", bill, items, revision_count=0)
+            if not bill["is_gst_bill"]:
+                ensure_invoice_pdf("service", bill, items, revision_count=0)
             flash(f"Service invoice {invoice_no} created. Used parts have been deducted from stock.", "success")
             if get_setting("whatsapp_auto_send", "0") == "1" and whatsapp_consent and customer_phone:
                 wa_res = attempt_whatsapp_delivery(
@@ -2981,6 +3131,8 @@ def service_edit(service_id: int):
                         item_gst = float(part["gst_rate"] or 0)
                         item_hsn = part["hsn_code"] or ""
                         item_tc = part["tax_classification"] or "Taxable"
+                        item_cfg_status = part["tax_config_status"] or "Configured"
+                    p_basis = (part["selling_price_basis"] or "inherit").strip().lower()
                     line_inputs.append({
                         "kind": "part",
                         "part": part,
@@ -2990,20 +3142,30 @@ def service_edit(service_id: int):
                         "gst_rate": item_gst,
                         "hsn_code": item_hsn,
                         "tax_classification": item_tc,
+                        "tax_config_status": "Configured" if part_id in old_gst_by_part else item_cfg_status,
+                        "price_basis": "" if p_basis == "inherit" else p_basis,
                     })
                 for name, amount, lgst in labour_rows:
+                    sc_row = conn.execute("SELECT sac_code, tax_classification FROM service_charges_master WHERE LOWER(service_name)=LOWER(?)", (name,)).fetchone()
                     line_inputs.append({
                         "kind": "labour",
                         "item_name": name,
                         "qty": 1,
                         "rate": amount,
                         "gst_rate": lgst,
-                        "hsn_code": "",
-                        "tax_classification": "Taxable",
+                        "hsn_code": sc_row["sac_code"] if sc_row else "",
+                        "tax_classification": sc_row["tax_classification"] if sc_row else "Taxable",
+                        "tax_config_status": "Configured",
                     })
+                if tax_params["strict_doc_check"]:
+                    doc_type, eff_is_gst = validate_document_type_eligibility(tax_params["document_type"], line_inputs)
+                else:
+                    doc_type, eff_is_gst = tax_params["document_type"], tax_params["is_gst_bill"]
+                    if eff_is_gst:
+                        validate_document_type_eligibility("GST Tax Invoice", line_inputs)
                 tax_res = calculate_invoice_taxes(
                     line_inputs,
-                    is_gst_bill=tax_params["is_gst_bill"],
+                    is_gst_bill=eff_is_gst,
                     price_basis=tax_params["price_basis"],
                     shop_state=tax_params["shop_state"],
                     place_of_supply=tax_params["place_of_supply"],
@@ -3073,6 +3235,7 @@ def service_edit(service_id: int):
                     "parts_cost=?,service_cost=?,discount=?,advance=?,total=?,payment_mode=?,notes=?,"
                     "is_gst_bill=?,gst_price_basis=?,shop_state=?,place_of_supply=?,discount_mode=?,discount_value=?,"
                     "taxable_total=?,cgst_total=?,sgst_total=?,igst_total=?,tax_total=?,"
+                    "document_type=?,seller_gstin=?,customer_gstin=?,customer_state=?,delivery_address=?,supply_type=?,reverse_charge=?,"
                     "qr_profile_id=?,qr_display_name_snapshot=?,qr_account_holder_snapshot=?,qr_upi_id_snapshot=?,qr_category_snapshot=?,qr_image_filename_snapshot=?,qr_selected_at=?,updated_at=? WHERE id=?",
                     (
                         service_date, customer_id, customer_name, customer_phone, vehicle_no, vehicle_model, last_km,
@@ -3080,6 +3243,8 @@ def service_edit(service_id: int):
                         tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
                         tax_res["discount_mode"], tax_res["discount_value"],
                         tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        doc_type, tax_params["seller_gstin"], tax_params["customer_gstin"], tax_params["customer_state"],
+                        tax_params["delivery_address"], tax_params["supply_type"], tax_params["reverse_charge"],
                         qr_sel["qr_profile_id"], qr_sel["qr_display_name_snapshot"], qr_sel["qr_account_holder_snapshot"],
                         qr_sel["qr_upi_id_snapshot"], qr_sel["qr_category_snapshot"], qr_sel["qr_image_filename_snapshot"], qr_sel["qr_selected_at"],
                         now_text(), service_id,
@@ -3108,7 +3273,8 @@ def service_edit(service_id: int):
                 prev_rev = get_revision_count(conn, "service", service_id)
                 rev_no = record_revision(conn, "service", service_id, invoice_no, old_snapshot, new_snapshot, float(bill["total"]), tax_res["total"])
 
-            ensure_invoice_pdf("service", updated_bill, updated_items, revision_count=rev_no)
+            if not updated_bill["is_gst_bill"]:
+                ensure_invoice_pdf("service", updated_bill, updated_items, revision_count=rev_no)
             if rev_no > prev_rev:
                 flash("Invoice updated successfully. PDF regenerated successfully.", "success")
             else:
@@ -3141,6 +3307,9 @@ def service_pdf(service_id: int):
         bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
         if not bill:
             abort(404)
+        if bill["is_gst_bill"]:
+            flash("GST Tax Invoice PDF generation is awaiting final approved GST PDF layout.", "info")
+            return redirect(url_for("service_invoice", service_id=service_id))
         items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
         rev_count = get_revision_count(conn, "service", service_id)
     pdf_path = ensure_invoice_pdf("service", bill, items, revision_count=rev_count)

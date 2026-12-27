@@ -15,7 +15,11 @@
     <a class="btn btn-outline" href="{{ url_for('services_list' if kind=='service' else 'sales_list') }}">← Back to bills</a>
     <div class="invoice-toolbar-actions">
       <a class="btn btn-outline" href="{{ url_for('service_edit', service_id=bill.id) if kind=='service' else url_for('sale_edit', sale_id=bill.id) }}">✎ Edit Invoice</a>
+      {% if bill.is_gst_bill %}
+      <span class="subtle-tag">GST PDF Awaiting Approved Layout</span>
+      {% else %}
       <a class="btn btn-outline" href="{{ url_for('service_pdf', service_id=bill.id) if kind=='service' else url_for('sales_pdf', sale_id=bill.id) }}" data-desktop-save data-kind="pdf" data-filename="{{ bill.invoice_no }}{% if rev_count > 0 %}_rev{{ rev_count }}{% endif %}.pdf">⬇ Download PDF{% if rev_count > 0 %} (Rev {{ rev_count }}){% endif %}</a>
+      {% endif %}
       <button class="btn btn-primary" type="button" onclick="window.print()">⎙ Print Invoice</button>
       <a class="btn btn-whatsapp" href="#whatsapp-sharing-panel">Share on WhatsApp</a>
     </div>
@@ -118,6 +122,12 @@
 
     <section class="invoice-bottom">
       <div class="invoice-notes">
+        {% if bill.is_gst_bill %}
+        <div class="notice-box" style="margin-bottom:8px">
+          <b>{{ bill.document_type or 'GST Tax Invoice' }} — Awaiting Final GST PDF Layout Approval</b>
+          <p>Seller GSTIN: {{ bill.seller_gstin or '—' }}{% if bill.customer_gstin %} · Buyer GSTIN: {{ bill.customer_gstin }}{% endif %} · Place of Supply: {{ bill.place_of_supply }} · Supply: {{ bill.supply_type or 'B2C' }}{% if bill.reverse_charge %} · Reverse Charge: Yes{% endif %}</p>
+        </div>
+        {% endif %}
         {% if bill.notes %}<b>Notes:</b><p>{{ bill.notes }}</p>{% endif %}
         <p class="thank-you">Thank you for choosing {{ shop.shop_name }}.</p>
       </div>
