@@ -2116,13 +2116,14 @@ def tyre_form(tyre_id: int | None = None):
                 image_path = uploaded_img or (tyre["image_path"] if tyre else "")
                 if tyre:
                     before = float(tyre["qty"])
+                    t_cfg_status = derive_tax_config_status(cleaned["tax_classification"], request.form.get("tax_config_status"))
                     conn.execute(
-                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,gst_rate=?,hsn_code=?,tax_classification=?,updated_at=? WHERE id=?",
+                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,gst_rate=?,hsn_code=?,tax_classification=?,selling_price_basis=?,tax_config_status=?,updated_at=? WHERE id=?",
                         (
                             cleaned["part_no"], cleaned["name"], cleaned["brand"], cleaned["category"],
                             cleaned["unit"], cleaned["purchase_price"], cleaned["sale_price"],
                             cleaned["qty"], cleaned["min_qty"], cleaned["gst_rate"],
-                            cleaned["hsn_code"], cleaned["tax_classification"], now_text(), tyre_id,
+                            cleaned["hsn_code"], cleaned["tax_classification"], cleaned["price_basis"], t_cfg_status, now_text(), tyre_id,
                         ),
                     )
                     conn.execute(
@@ -2151,13 +2152,14 @@ def tyre_form(tyre_id: int | None = None):
                     if change:
                         record_stock_movement(conn, tyre_id, "ADJUSTMENT", "MANUAL", change, before, cleaned["qty"], "Manual tyre stock correction")
                 else:
+                    t_cfg_status = derive_tax_config_status(cleaned["tax_classification"], request.form.get("tax_config_status"))
                     cur = conn.execute(
-                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,selling_price_basis,tax_config_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             cleaned["part_no"], cleaned["name"], cleaned["brand"], cleaned["category"],
                             cleaned["unit"], cleaned["purchase_price"], cleaned["sale_price"],
                             cleaned["qty"], cleaned["min_qty"], "tyre", cleaned["gst_rate"],
-                            cleaned["hsn_code"], cleaned["tax_classification"], now_text(), now_text(),
+                            cleaned["hsn_code"], cleaned["tax_classification"], cleaned["price_basis"], t_cfg_status, now_text(), now_text(),
                         ),
                     )
                     new_id = int(cur.lastrowid)
@@ -2188,13 +2190,14 @@ def quick_create_tyre():
     try:
         with db_conn() as conn:
             cleaned = _validate_tyre_payload(data, conn, tyre_id=None, require_qty=False)
+            t_cfg_status = derive_tax_config_status(cleaned["tax_classification"], data.get("tax_config_status"))
             cur = conn.execute(
-                "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,selling_price_basis,tax_config_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     cleaned["part_no"], cleaned["name"], cleaned["brand"], cleaned["category"],
                     cleaned["unit"], cleaned["purchase_price"], cleaned["sale_price"],
                     0, cleaned["min_qty"], "tyre", cleaned["gst_rate"],
-                    cleaned["hsn_code"], cleaned["tax_classification"], now_text(), now_text(),
+                    cleaned["hsn_code"], cleaned["tax_classification"], cleaned["price_basis"], t_cfg_status, now_text(), now_text(),
                 ),
             )
             tyre_id = int(cur.lastrowid)
@@ -2616,8 +2619,30 @@ def _purchase_edit_impl(purchase_id: int, channel: str | None = None):
             if len(invoice_ref) > 60:
                 raise ValueError("Supplier invoice reference must be 60 characters or fewer.")
             purchase_date = validate_iso_date(request.form.get("purchase_date") or purchase["purchase_date"], "Purchase date")
+            supplier_gstin = validate_gstin(request.form.get("supplier_gstin", ""))
+            supplier_state = validate_indian_state(request.form.get("supplier_state", ""), "Supplier state")
             notes = request.form.get("notes", "").strip()[:500]
-            subtotal = round(sum(q * r for _, q, r in rows), 2)
+            pur_gsts = request.form.getlist("purchase_gst_rate")
+            pur_hsns = request.form.getlist("purchase_hsn")
+            shop_state = get_setting("shop_state", "Karnataka").strip() or "Karnataka"
+            eff_supplier_state = supplier_state or shop_state
+            line_inputs = []
+            for idx_r, (part_id, qty, rate) in enumerate(rows):
+                raw_pgst = pur_gsts[idx_r] if idx_r < len(pur_gsts) else "0"
+                pgst = validate_gst_rate(raw_pgst, "Taxable")
+                phsn = validate_hsn_code(pur_hsns[idx_r] if idx_r < len(pur_hsns) else "")
+                line_inputs.append({"part_id": part_id, "qty": qty, "rate": rate, "gst_rate": pgst, "hsn_code": phsn, "tax_classification": "Taxable"})
+            ptax = calculate_invoice_taxes(
+                line_inputs,
+                is_gst_bill=any(ln["gst_rate"] > 0 for ln in line_inputs),
+                price_basis="exclusive",
+                shop_state=shop_state,
+                place_of_supply=eff_supplier_state,
+                discount_mode="amount",
+                discount_value=0,
+                advance=0,
+            )
+            subtotal = ptax["subtotal"]
             purchase_no = purchase["purchase_no"]
 
             with db_conn() as conn:
@@ -2639,16 +2664,21 @@ def _purchase_edit_impl(purchase_id: int, channel: str | None = None):
                 # 2. Apply edited purchased quantities
                 conn.execute("DELETE FROM purchase_items WHERE purchase_id=?", (purchase_id,))
                 touched_part_ids = {old["part_id"] for old in old_items}
-                for part_id, qty, rate in rows:
+                for ln in ptax["lines"]:
+                    part_id, qty, rate = ln["part_id"], ln["qty"], ln["rate"]
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
                         raise ValueError("A selected part no longer exists. Refresh and try again.")
                     before = float(part["qty"])
                     after = round(before + qty, 3)
-                    amount = round(qty * rate, 2)
                     conn.execute(
-                        "INSERT INTO purchase_items(purchase_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (purchase_id, part_id, part["part_no"], part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
+                        "INSERT INTO purchase_items(purchase_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,gst_rate,hsn_code,tax_classification,purchase_gst_rate,purchase_hsn,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            purchase_id, part_id, part["part_no"], part["name"], qty, rate, ln["gross_amount"],
+                            float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable",
+                            ln["gst_rate"], ln["hsn_code"] or (part["hsn_code"] or ""),
+                            ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
+                        ),
                     )
                     conn.execute("UPDATE parts SET qty=?,purchase_price=?,updated_at=? WHERE id=?", (after, rate, now_text(), part_id))
                     record_stock_movement(conn, part_id, "PURCHASE", purchase_no, qty, before, after, f"Updated purchase {purchase_no}", purchase_date)
@@ -2664,27 +2694,35 @@ def _purchase_edit_impl(purchase_id: int, channel: str | None = None):
                     "supplier_name": purchase["supplier_name"],
                     "supplier_phone": purchase["supplier_phone"],
                     "supplier_invoice_no": purchase["supplier_invoice_no"],
+                    "supplier_gstin": purchase["supplier_gstin"] or "",
+                    "supplier_state": purchase["supplier_state"] or "",
                     "purchase_date": purchase["purchase_date"],
                     "notes": purchase["notes"],
                     "items": [{"name": it["part_name_snapshot"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in old_items],
                     "subtotal": float(purchase["subtotal"]),
+                    "tax_total": float(purchase["tax_total"] or 0),
+                    "grand_total": float(purchase["grand_total"] or purchase["subtotal"]),
                 }
                 conn.execute(
-                    "UPDATE purchases SET purchase_date=?,supplier_name=?,supplier_phone=?,supplier_invoice_no=?,subtotal=?,notes=?,updated_at=? WHERE id=?",
-                    (purchase_date, supplier, phone, invoice_ref, subtotal, notes, now_text(), purchase_id),
+                    "UPDATE purchases SET purchase_date=?,supplier_name=?,supplier_phone=?,supplier_invoice_no=?,supplier_gstin=?,supplier_state=?,subtotal=?,taxable_total=?,cgst_total=?,sgst_total=?,igst_total=?,tax_total=?,grand_total=?,notes=?,updated_at=? WHERE id=?",
+                    (purchase_date, supplier, phone, invoice_ref, supplier_gstin, supplier_state, subtotal, ptax["taxable_total"], ptax["cgst_total"], ptax["sgst_total"], ptax["igst_total"], ptax["tax_total"], ptax["total"], notes, now_text(), purchase_id),
                 )
                 new_items = conn.execute("SELECT * FROM purchase_items WHERE purchase_id=? ORDER BY id", (purchase_id,)).fetchall()
                 new_snapshot = {
                     "supplier_name": supplier,
                     "supplier_phone": phone,
                     "supplier_invoice_no": invoice_ref,
+                    "supplier_gstin": supplier_gstin,
+                    "supplier_state": supplier_state,
                     "purchase_date": purchase_date,
                     "notes": notes,
                     "items": [{"name": it["part_name_snapshot"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in new_items],
                     "subtotal": subtotal,
+                    "tax_total": ptax["tax_total"],
+                    "grand_total": ptax["total"],
                 }
                 prev_rev = get_revision_count(conn, "purchase", purchase_id)
-                new_rev = record_revision(conn, "purchase", purchase_id, purchase_no, old_snapshot, new_snapshot, float(purchase["subtotal"]), subtotal)
+                new_rev = record_revision(conn, "purchase", purchase_id, purchase_no, old_snapshot, new_snapshot, float(purchase["grand_total"] or purchase["subtotal"]), ptax["total"])
 
             if new_rev > prev_rev:
                 flash("Purchase updated successfully.", "success")
@@ -3013,7 +3051,13 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     "customer_address": bill["customer_address"],
                     "sale_date": bill["sale_date"],
                     "payment_mode": bill["payment_mode"],
+                    "document_type": bill["document_type"] or "Non-GST Invoice",
+                    "place_of_supply": bill["place_of_supply"] or "",
+                    "gst_price_basis": bill["gst_price_basis"] or "exclusive",
+                    "discount_mode": bill["discount_mode"] or "amount",
+                    "discount_value": float(bill["discount_value"] or bill["discount"] or 0),
                     "discount": float(bill["discount"]),
+                    "tax_total": float(bill["tax_total"] or 0),
                     "advance": float(bill["advance"]),
                     "notes": bill["notes"],
                     "qr_profile": bill["qr_display_name_snapshot"] or "None",
@@ -3049,7 +3093,13 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     "customer_address": customer_address,
                     "sale_date": sale_date,
                     "payment_mode": payment_mode,
+                    "document_type": doc_type,
+                    "place_of_supply": tax_res["place_of_supply"],
+                    "gst_price_basis": tax_res["gst_price_basis"],
+                    "discount_mode": tax_res["discount_mode"],
+                    "discount_value": tax_res["discount_value"],
                     "discount": tax_res["discount_amount"],
+                    "tax_total": tax_res["tax_total"],
                     "advance": tax_res["advance"],
                     "notes": notes,
                     "qr_profile": qr_sel["qr_display_name_snapshot"] or "None",
@@ -3511,7 +3561,13 @@ def service_edit(service_id: int):
                     "vehicle_model": bill["vehicle_model"],
                     "last_km": bill["last_km"],
                     "payment_mode": bill["payment_mode"],
+                    "document_type": bill["document_type"] or "Non-GST Invoice",
+                    "place_of_supply": bill["place_of_supply"] or "",
+                    "gst_price_basis": bill["gst_price_basis"] or "exclusive",
+                    "discount_mode": bill["discount_mode"] or "amount",
+                    "discount_value": float(bill["discount_value"] or bill["discount"] or 0),
                     "discount": float(bill["discount"]),
+                    "tax_total": float(bill["tax_total"] or 0),
                     "advance": float(bill["advance"]),
                     "notes": bill["notes"],
                     "qr_profile": bill["qr_display_name_snapshot"] or "None",
@@ -3551,7 +3607,13 @@ def service_edit(service_id: int):
                     "vehicle_model": vehicle_model,
                     "last_km": last_km,
                     "payment_mode": payment_mode,
+                    "document_type": doc_type,
+                    "place_of_supply": tax_res["place_of_supply"],
+                    "gst_price_basis": tax_res["gst_price_basis"],
+                    "discount_mode": tax_res["discount_mode"],
+                    "discount_value": tax_res["discount_value"],
                     "discount": tax_res["discount_amount"],
+                    "tax_total": tax_res["tax_total"],
                     "advance": tax_res["advance"],
                     "notes": notes,
                     "qr_profile": qr_sel["qr_display_name_snapshot"] or "None",
