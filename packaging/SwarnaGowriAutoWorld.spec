@@ -25,6 +25,7 @@ a = Analysis(
         "fpdf.enums",
         "pypdf",
         "requests",
+        "segno",
     ],
     hookspath=[],
     hooksconfig={},

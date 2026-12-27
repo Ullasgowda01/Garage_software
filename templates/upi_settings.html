@@ -1,0 +1,56 @@
+{% extends 'base.html' %}
+{% block title %}UPI Payment Settings{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('settings') }}">Settings</a> › UPI Payment Settings{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">OWNER UPI CONFIGURATION</p>
+    <h1>UPI Payment Settings</h1>
+    <p class="muted">Configure your garage's UPI ID to generate dynamic payment QR codes for UPI invoices. All UPI settings are stored locally and never sent to any developer server.</p>
+  </div>
+  <a class="btn btn-outline" href="{{ url_for('settings') }}">← Shop &amp; Backup Settings</a>
+</div>
+
+<div class="panel form-panel">
+  <form method="post" enctype="multipart/form-data" class="stack-form">
+    <input type="hidden" name="action" value="save">
+    <label class="checkbox-label">
+      <input type="checkbox" name="upi_enabled" value="1"{% if cfg.enabled %} checked{% endif %}>
+      <span>Enable UPI QR code generation for UPI invoices</span>
+    </label>
+
+    <div class="form-grid two">
+      <label>Owner UPI ID / VPA
+        <input name="upi_id" value="{{ cfg.upi_id }}" maxlength="120" placeholder="e.g. swarnagowri@okaxis">
+        <small class="field-help">Used to generate dynamic UPI payment QRs with the exact outstanding balance.</small>
+      </label>
+      <label>Payee name
+        <input name="upi_payee_name" value="{{ cfg.payee_name }}" maxlength="80" data-label-field placeholder="e.g. Suprith MS">
+      </label>
+      <label class="span-2">Business display name
+        <input name="upi_business_display_name" value="{{ cfg.business_display_name }}" maxlength="100" data-label-field placeholder="SWARNA GOWRI AUTO WORLD">
+      </label>
+    </div>
+
+    <div class="divider"></div>
+    <h2>Optional Static UPI QR Fallback</h2>
+    <p class="muted small-copy">If you do not enter a UPI ID above, you can upload a static QR image (PNG/JPG/WEBP). With a static QR, the customer must verify or enter the payment amount manually.</p>
+    <div class="restore-upload-form">
+      <input type="file" name="upi_static_qr" accept=".png,.jpg,.jpeg,.webp">
+      {% if cfg.static_qr_filename %}
+      <button type="submit" name="action" value="remove_static_qr" class="btn btn-outline btn-small">Remove Static QR</button>
+      {% endif %}
+    </div>
+
+    {% if cfg.static_qr_filename %}
+    <div style="margin-top:10px">
+      <img src="{{ url_for('upi_static_qr_preview') }}" alt="Static UPI QR" style="max-width:160px;border:1px solid #dce5f2;border-radius:8px;padding:6px;background:#fff">
+    </div>
+    {% endif %}
+
+    <div class="form-actions">
+      <button type="submit" class="btn btn-primary">Save UPI Settings</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

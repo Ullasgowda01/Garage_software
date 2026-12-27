@@ -16,6 +16,7 @@
   <div class="wa-settings-status">
     <span class="wa-status-pill status-{{ 'accepted-by-whatsapp' if wa_config.configured else 'not-configured' }}">{{ wa_config.status_label }}</span>
     <a class="btn btn-outline btn-small" href="{{ url_for('whatsapp_automation_settings') }}">Open WhatsApp Automation Settings →</a>
+    <a class="btn btn-outline btn-small" href="{{ url_for('upi_payment_settings') }}">UPI Payment Settings →</a>
     <small class="muted">Graph API version: <b>{{ wa_config.api_version }}</b> · Credential backend: <b>{{ wa_config.keyring.backend }}</b></small>
   </div>
   <p class="muted small-copy">API tokens and secrets are read strictly from server environment variables and are never stored in the database or exposed to the browser.</p>

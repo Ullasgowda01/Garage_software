@@ -24,9 +24,11 @@ from invoice_pdf import generate_invoice_pdf, invoice_pdf_filename
 from owner_auth import generate_recovery_code, hash_pin, verify_pin, verify_recovery_code
 from revision_formatter import format_revision_for_display, values_equal
 from secrets_store import clear_all_whatsapp_secrets, get_keyring_status, get_secret, set_secret
+from upi_service import compute_outstanding_amount, generate_upi_qr_for_invoice, validate_upi_id
 from version import APP_VERSION, SCHEMA_VERSION
 from whatsapp_service import (
     WhatsAppCloudClient,
+    build_wa_me_url,
     build_whatsapp_share_payload,
     format_customer_name,
     format_display_date,
@@ -396,6 +398,17 @@ def init_db() -> None:
         cust_cols = {row["name"] for row in conn.execute("PRAGMA table_info(customers)").fetchall()}
         if "whatsapp_consent" not in cust_cols:
             conn.execute("ALTER TABLE customers ADD COLUMN whatsapp_consent INTEGER NOT NULL DEFAULT 0")
+        wa_cols = {row["name"] for row in conn.execute("PRAGMA table_info(whatsapp_deliveries)").fetchall()}
+        if "attachment_type" not in wa_cols:
+            conn.execute("ALTER TABLE whatsapp_deliveries ADD COLUMN attachment_type TEXT NOT NULL DEFAULT 'document'")
+        for pay_tbl in ("sales", "services"):
+            p_cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({pay_tbl})").fetchall()}
+            if "payment_status" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'Unpaid'")
+            if "payment_reference" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN payment_reference TEXT NOT NULL DEFAULT ''")
+            if "payment_recorded_at" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN payment_recorded_at TEXT NOT NULL DEFAULT ''")
 
         # Existing populated databases should not be blocked by first-time setup wizard
         has_existing_data = (
@@ -421,6 +434,12 @@ def init_db() -> None:
             "whatsapp_template_language": "en",
             "whatsapp_webhook_receiver_url": "",
             "whatsapp_webhook_sync_token": "",
+            "whatsapp_qr_template_name": "",
+            "upi_enabled": "0",
+            "upi_id": "",
+            "upi_payee_name": "",
+            "upi_business_display_name": "",
+            "upi_static_qr_filename": "",
             "setup_completed": "1" if has_existing_data else "0",
             "owner_pin_hash": "",
             "owner_recovery_hash": "",
@@ -514,7 +533,7 @@ def setup_and_owner_gate():
     if get_setting("setup_completed", "0") != "1":
         return redirect(url_for("setup_wizard"))
     protected = {"settings", "whatsapp_automation_settings", "whatsapp_test_connection",
-                 "whatsapp_send_test_pdf", "backup_restore"}
+                 "whatsapp_send_test_pdf", "backup_restore", "upi_payment_settings"}
     if request.endpoint in protected and get_setting("owner_pin_hash", ""):
         if not session.get("owner_unlocked"):
             return redirect(url_for("owner_unlock", next=request.full_path.rstrip("?")))
@@ -608,6 +627,61 @@ def get_customer_consent(conn: sqlite3.Connection, customer_id: int | None) -> b
     return bool(row and row["whatsapp_consent"])
 
 
+def get_upi_config() -> dict[str, Any]:
+    static_fn = get_setting("upi_static_qr_filename", "").strip()
+    static_path = (INSTANCE_DIR / static_fn).resolve() if static_fn else None
+    if static_path and (static_path.parent != INSTANCE_DIR.resolve() or not static_path.is_file()):
+        static_path = None
+    return {
+        "enabled": get_setting("upi_enabled", "0") == "1",
+        "upi_id": get_setting("upi_id", "").strip(),
+        "payee_name": get_setting("upi_payee_name", "").strip() or get_setting("owner_name", "").strip(),
+        "business_display_name": get_setting("upi_business_display_name", "").strip() or get_setting("shop_name", "SWARNA GOWRI AUTO WORLD").strip(),
+        "static_qr_filename": static_fn if static_path else "",
+        "static_qr_path": static_path,
+    }
+
+
+def prepare_invoice_attachments(kind: str, bill: Any, items: Any, rev_count: int) -> dict[str, Any]:
+    """
+    Always generate the latest saved PDF and (when payment_mode == 'UPI' & balance > 0)
+    the latest UPI QR PNG into EXPORTS_DIR, verifying filename, invoice_no, and revision.
+    """
+    EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    pdf_path = ensure_invoice_pdf(kind, bill, items, revision_count=rev_count)
+    if not pdf_path.is_file() or pdf_path.stat().st_size == 0:
+        raise RuntimeError("Generated invoice PDF is missing or empty.")
+
+    # Verify PDF actually contains the expected invoice number (prevents stale PDF sending)
+    from pypdf import PdfReader
+    reader = PdfReader(str(pdf_path))
+    pdf_text = "\n".join(pg.extract_text() or "" for pg in reader.pages)
+    if str(bill["invoice_no"]) not in pdf_text:
+        raise RuntimeError("Generated PDF verification failed: invoice number mismatch.")
+    if rev_count > 0 and f"Rev #{rev_count}" not in pdf_text and f"Revision #{rev_count}" not in pdf_text:
+        raise RuntimeError("Generated PDF verification failed: stale revision detected.")
+
+    dl_filename = invoice_pdf_filename(bill["invoice_no"], rev_count)
+    export_pdf_path = EXPORTS_DIR / dl_filename
+    shutil.copy2(pdf_path, export_pdf_path)
+
+    upi_cfg = get_upi_config()
+    qr_info = generate_upi_qr_for_invoice(
+        kind=kind,
+        bill=bill,
+        upi_cfg=upi_cfg,
+        out_dir=EXPORTS_DIR,
+        static_qr_path=upi_cfg["static_qr_path"],
+        revision_count=rev_count,
+    )
+    return {
+        "pdf_path": export_pdf_path,
+        "pdf_filename": dl_filename,
+        "qr": qr_info,
+        "rev_count": rev_count,
+    }
+
+
 def get_invoice_whatsapp_context(conn: sqlite3.Connection, kind: str, bill: Any) -> dict[str, Any]:
     client = WhatsAppCloudClient()
     include_balance_default = get_setting("whatsapp_include_balance_default", "0") == "1"
@@ -621,6 +695,17 @@ def get_invoice_whatsapp_context(conn: sqlite3.Connection, kind: str, bill: Any)
         latest_status = "Not configured"
     else:
         latest_status = "Ready"
+
+    rev_count = get_revision_count(conn, kind, int(bill["id"]))
+    upi_cfg = get_upi_config()
+    upi_qr = generate_upi_qr_for_invoice(
+        kind=kind,
+        bill=bill,
+        upi_cfg=upi_cfg,
+        out_dir=EXPORTS_DIR,
+        static_qr_path=upi_cfg["static_qr_path"],
+        revision_count=rev_count,
+    )
     return {
         "whatsapp": share,
         "wa_deliveries": deliveries,
@@ -632,6 +717,8 @@ def get_invoice_whatsapp_context(conn: sqlite3.Connection, kind: str, bill: Any)
         "wa_customer_consent": consent,
         "wa_include_balance_default": include_balance_default,
         "wa_webhook_mode": bool(get_setting("whatsapp_webhook_receiver_url", "").strip()),
+        "upi_qr": upi_qr,
+        "upi_cfg": upi_cfg,
     }
 
 
@@ -648,6 +735,27 @@ def _template_body_params(kind: str, bill: Any, shop_name: str, include_balance_
     return params
 
 
+def _recent_duplicate_delivery(
+    conn: sqlite3.Connection,
+    kind: str,
+    bill_id: int,
+    rev_count: int,
+    recipient_phone: str,
+    attachment_type: str,
+) -> sqlite3.Row | None:
+    recent = conn.execute(
+        "SELECT id, status, created_at FROM whatsapp_deliveries WHERE entity_type=? AND entity_id=? AND pdf_revision_no=? AND recipient_phone=? AND attachment_type=? AND status IN ('Uploading','Sending','Accepted by WhatsApp','Awaiting delivery confirmation','Sent','Delivered','Read') ORDER BY id DESC LIMIT 1",
+        (kind, bill_id, rev_count, recipient_phone, attachment_type),
+    ).fetchone()
+    if not recent:
+        return None
+    try:
+        elapsed = (datetime.now() - datetime.strptime(recent["created_at"], "%Y-%m-%d %H:%M:%S")).total_seconds()
+    except ValueError:
+        elapsed = 999
+    return recent if elapsed < 30 else None
+
+
 def attempt_whatsapp_delivery(
     kind: str,
     bill_id: int,
@@ -656,8 +764,10 @@ def attempt_whatsapp_delivery(
     include_balance_due: bool = False,
     use_template: bool = False,
     template_name: str = "",
+    send_document: bool = True,
+    send_qr: bool = True,
 ) -> dict[str, Any]:
-    """Generate latest PDF and send via WhatsApp Cloud API. Records status cleanly; never throws."""
+    """Generate latest PDF (+ UPI QR if applicable) and send via WhatsApp Cloud API independently."""
     table = "services" if kind == "service" else "sales"
     items_table = "service_items" if kind == "service" else "sale_items"
     fk_col = "service_id" if kind == "service" else "sale_id"
@@ -669,71 +779,119 @@ def attempt_whatsapp_delivery(
         rev_count = get_revision_count(conn, kind, bill_id)
 
     shop = get_shop_dict()
-    pdf_path = ensure_invoice_pdf(kind, bill, items, revision_count=rev_count)
-    filename = invoice_pdf_filename(bill["invoice_no"], rev_count)
+    try:
+        att = prepare_invoice_attachments(kind, bill, items, rev_count)
+    except Exception as exc:
+        return {"ok": False, "status": "Failed", "error": str(exc)}
+
+    pdf_path = att["pdf_path"]
+    filename = att["pdf_filename"]
+    qr_info = att["qr"]
 
     client = WhatsAppCloudClient()
     share = build_whatsapp_share_payload(kind, bill, shop, include_balance_due=include_balance_due)
     final_message = sanitize_message_text(message_text) if (message_text and message_text.strip()) else share["message"]
     e164, _ = normalize_indian_mobile(str(bill["customer_phone"] or ""))
+    recipient = e164 or str(bill["customer_phone"] or "")
     resolved_template = (template_name or get_setting("whatsapp_template_name", "")).strip()
+    qr_template = get_setting("whatsapp_qr_template_name", "").strip()
     template_lang = get_setting("whatsapp_template_language", "en").strip() or "en"
     ts = now_text()
 
     if not client.is_configured():
         with db_conn() as conn:
             conn.execute(
-                "INSERT INTO whatsapp_deliveries(entity_type,entity_id,invoice_no,recipient_phone,message_text,include_balance_due,use_template,template_name,status,error_message,pdf_revision_no,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (kind, bill_id, bill["invoice_no"], e164 or str(bill["customer_phone"] or ""), final_message,
+                "INSERT INTO whatsapp_deliveries(entity_type,entity_id,invoice_no,recipient_phone,message_text,include_balance_due,use_template,template_name,status,error_message,pdf_revision_no,attachment_type,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (kind, bill_id, bill["invoice_no"], recipient, final_message,
                  int(include_balance_due), int(use_template), resolved_template,
-                 "Not configured", "WhatsApp Business Cloud API credentials are not configured.", rev_count, ts, ts),
+                 "Not configured", "WhatsApp Business Cloud API credentials are not configured.", rev_count, "document", ts, ts),
             )
         return {"ok": False, "status": "Not configured", "error": "WhatsApp Business Cloud API credentials are not configured."}
 
-    # Prevent accidental duplicate sends of the same invoice revision within 30 seconds
-    with db_conn() as conn:
-        recent = conn.execute(
-            "SELECT id, status, created_at FROM whatsapp_deliveries WHERE entity_type=? AND entity_id=? AND pdf_revision_no=? AND recipient_phone=? AND status IN ('Uploading','Sending','Accepted by WhatsApp','Awaiting delivery confirmation','Sent','Delivered','Read') ORDER BY id DESC LIMIT 1",
-            (kind, bill_id, rev_count, e164 or str(bill["customer_phone"] or "")),
-        ).fetchone()
-    if recent:
-        try:
-            elapsed = (datetime.now() - datetime.strptime(recent["created_at"], "%Y-%m-%d %H:%M:%S")).total_seconds()
-        except ValueError:
-            elapsed = 999
-        if elapsed < 30:
+    doc_result: dict[str, Any] = {"ok": True, "skipped": True}
+    if send_document:
+        with db_conn() as conn:
+            dup = _recent_duplicate_delivery(conn, kind, bill_id, rev_count, recipient, "document")
+        if dup:
             return {
                 "ok": False,
-                "status": recent["status"],
+                "status": dup["status"],
                 "error": "This invoice was already sent moments ago. Please wait before sending again to avoid duplicates.",
                 "duplicate_blocked": True,
             }
+        with db_conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO whatsapp_deliveries(entity_type,entity_id,invoice_no,recipient_phone,message_text,include_balance_due,use_template,template_name,status,error_message,pdf_revision_no,attachment_type,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (kind, bill_id, bill["invoice_no"], recipient, final_message,
+                 int(include_balance_due), int(use_template), resolved_template,
+                 "Uploading", "", rev_count, "document", ts, ts),
+            )
+            doc_delivery_id = int(cur.lastrowid)
 
-    with db_conn() as conn:
-        cur = conn.execute(
-            "INSERT INTO whatsapp_deliveries(entity_type,entity_id,invoice_no,recipient_phone,message_text,include_balance_due,use_template,template_name,status,error_message,pdf_revision_no,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (kind, bill_id, bill["invoice_no"], e164 or str(bill["customer_phone"] or ""), final_message,
-             int(include_balance_due), int(use_template), resolved_template,
-             "Uploading", "", rev_count, ts, ts),
+        doc_result = client.send_invoice_pdf(
+            to_phone=str(bill["customer_phone"] or ""),
+            pdf_path=pdf_path,
+            filename=filename,
+            caption=final_message,
+            use_template=use_template,
+            template_name=resolved_template,
+            language_code=template_lang,
+            template_body_params=_template_body_params(kind, bill, shop["shop_name"], include_balance_due) if use_template else None,
         )
-        delivery_id = int(cur.lastrowid)
+        with db_conn() as conn:
+            conn.execute(
+                "UPDATE whatsapp_deliveries SET media_id=?, wa_message_id=?, status=?, error_message=?, updated_at=? WHERE id=?",
+                (doc_result["media_id"], doc_result["wa_message_id"], doc_result["status"], doc_result["error"], now_text(), doc_delivery_id),
+            )
+        doc_result["delivery_id"] = doc_delivery_id
 
-    result = client.send_invoice_pdf(
-        to_phone=str(bill["customer_phone"] or ""),
-        pdf_path=pdf_path,
-        filename=filename,
-        caption=final_message,
-        use_template=use_template,
-        template_name=resolved_template,
-        language_code=template_lang,
-        template_body_params=_template_body_params(kind, bill, shop["shop_name"], include_balance_due) if use_template else None,
-    )
-    with db_conn() as conn:
-        conn.execute(
-            "UPDATE whatsapp_deliveries SET media_id=?, wa_message_id=?, status=?, error_message=?, updated_at=? WHERE id=?",
-            (result["media_id"], result["wa_message_id"], result["status"], result["error"], now_text(), delivery_id),
-        )
-    return {**result, "delivery_id": delivery_id}
+    qr_result: dict[str, Any] = {"ok": True, "skipped": True}
+    if send_qr and qr_info.get("generated"):
+        with db_conn() as conn:
+            dup_qr = _recent_duplicate_delivery(conn, kind, bill_id, rev_count, recipient, "image")
+        if not dup_qr:
+            qr_caption = (
+                f"UPI Payment QR for {bill['invoice_no']} — Amount: {format_rupees(qr_info['amount'])}. "
+                + (qr_info["note"] if qr_info.get("mode") == "static" else "Scan to pay via any UPI app.")
+            )
+            with db_conn() as conn:
+                cur_qr = conn.execute(
+                    "INSERT INTO whatsapp_deliveries(entity_type,entity_id,invoice_no,recipient_phone,message_text,include_balance_due,use_template,template_name,status,error_message,pdf_revision_no,attachment_type,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (kind, bill_id, bill["invoice_no"], recipient, qr_caption,
+                     int(include_balance_due), int(bool(use_template and qr_template)), qr_template if use_template else "",
+                     "Uploading", "", rev_count, "image", ts, ts),
+                )
+                qr_delivery_id = int(cur_qr.lastrowid)
+            qr_result = client.send_upi_qr_image(
+                to_phone=str(bill["customer_phone"] or ""),
+                image_path=qr_info["path"],
+                filename=qr_info["filename"],
+                mime_type=qr_info["mime_type"],
+                caption=qr_caption,
+                use_template=bool(use_template and qr_template),
+                template_name=qr_template,
+                language_code=template_lang,
+                template_body_params=[format_customer_name(bill["customer_name"]), str(bill["invoice_no"]), format_rupees(qr_info["amount"])] if (use_template and qr_template) else None,
+            )
+            with db_conn() as conn:
+                conn.execute(
+                    "UPDATE whatsapp_deliveries SET media_id=?, wa_message_id=?, status=?, error_message=?, updated_at=? WHERE id=?",
+                    (qr_result["media_id"], qr_result["wa_message_id"], qr_result["status"], qr_result["error"], now_text(), qr_delivery_id),
+                )
+            qr_result["delivery_id"] = qr_delivery_id
+
+    overall_ok = bool(doc_result.get("ok")) and bool(qr_result.get("ok"))
+    errors = [e for e in (doc_result.get("error"), qr_result.get("error")) if e]
+    return {
+        "ok": overall_ok,
+        "status": doc_result.get("status") if send_document else qr_result.get("status"),
+        "error": "; ".join(errors),
+        "media_id": doc_result.get("media_id", ""),
+        "wa_message_id": doc_result.get("wa_message_id", ""),
+        "doc_result": doc_result,
+        "qr_result": qr_result,
+        "delivery_id": doc_result.get("delivery_id") or qr_result.get("delivery_id"),
+    }
 
 
 def next_number(prefix: str, table: str, column: str) -> str:
@@ -1581,6 +1739,125 @@ def service_pdf(service_id: int):
     return send_file(pdf_path, as_attachment=True, download_name=invoice_pdf_filename(bill["invoice_no"], rev_count), mimetype="application/pdf")
 
 
+@app.get("/sales/<int:sale_id>/qr")
+def sales_upi_qr(sale_id: int):
+    return _serve_invoice_qr("sales", sale_id)
+
+
+@app.get("/services/<int:service_id>/qr")
+def service_upi_qr(service_id: int):
+    return _serve_invoice_qr("service", service_id)
+
+
+def _serve_invoice_qr(kind: str, bill_id: int):
+    table = "services" if kind == "service" else "sales"
+    with db_conn() as conn:
+        bill = conn.execute(f"SELECT * FROM {table} WHERE id=?", (bill_id,)).fetchone()
+        if not bill:
+            abort(404)
+        rev_count = get_revision_count(conn, kind, bill_id)
+    upi_cfg = get_upi_config()
+    qr_info = generate_upi_qr_for_invoice(
+        kind=kind,
+        bill=bill,
+        upi_cfg=upi_cfg,
+        out_dir=EXPORTS_DIR,
+        static_qr_path=upi_cfg["static_qr_path"],
+        revision_count=rev_count,
+    )
+    if not qr_info.get("generated") or not qr_info.get("path"):
+        abort(404)
+    as_dl = request.args.get("download") == "1"
+    return send_file(qr_info["path"], as_attachment=as_dl, download_name=qr_info["filename"], mimetype=qr_info["mime_type"])
+
+
+@app.post("/sales/<int:sale_id>/whatsapp/prepare-manual")
+def sales_whatsapp_prepare_manual(sale_id: int):
+    return _handle_whatsapp_prepare_manual("sales", sale_id)
+
+
+@app.post("/services/<int:service_id>/whatsapp/prepare-manual")
+def services_whatsapp_prepare_manual(service_id: int):
+    return _handle_whatsapp_prepare_manual("service", service_id)
+
+
+def _handle_whatsapp_prepare_manual(kind: str, bill_id: int):
+    table = "services" if kind == "service" else "sales"
+    items_table = "service_items" if kind == "service" else "sale_items"
+    fk_col = "service_id" if kind == "service" else "sale_id"
+    data = request.get_json(silent=True) or request.form
+    include_balance_due = str(data.get("include_balance_due", "0")) in ("1", "true", "True")
+    custom_message = str(data.get("message_text") or "").strip()
+
+    with db_conn() as conn:
+        bill = conn.execute(f"SELECT * FROM {table} WHERE id=?", (bill_id,)).fetchone()
+        if not bill:
+            return jsonify({"ok": False, "error": "Invoice not found."}), 404
+        items = conn.execute(f"SELECT * FROM {items_table} WHERE {fk_col}=? ORDER BY id", (bill_id,)).fetchall()
+        rev_count = get_revision_count(conn, kind, bill_id)
+
+    shop = get_shop_dict()
+    share = build_whatsapp_share_payload(kind, bill, shop, include_balance_due=include_balance_due)
+    if not share["valid"]:
+        return jsonify({"ok": False, "error": share["error"]}), 400
+
+    att = prepare_invoice_attachments(kind, bill, items, rev_count)
+    final_message = sanitize_message_text(custom_message) if custom_message else share["message"]
+    wa_url = build_wa_me_url(share["wa_digits"], final_message)
+
+    qr = att["qr"]
+    has_qr = bool(qr.get("generated"))
+    instruction = (
+        "WhatsApp is open. Please attach the invoice PDF and payment QR image before sending."
+        if has_qr
+        else "WhatsApp is open. Please attach the invoice PDF before sending."
+    )
+    return jsonify({
+        "ok": True,
+        "wa_url": wa_url,
+        "message": final_message,
+        "pdf_path": str(att["pdf_path"]),
+        "pdf_filename": att["pdf_filename"],
+        "pdf_url": url_for("service_pdf" if kind == "service" else "sales_pdf", **({"service_id": bill_id} if kind == "service" else {"sale_id": bill_id})),
+        "has_qr": has_qr,
+        "qr_path": str(qr["path"]) if has_qr and qr.get("path") else "",
+        "qr_filename": qr.get("filename", "") if has_qr else "",
+        "qr_url": url_for("service_upi_qr" if kind == "service" else "sales_upi_qr", **({"service_id": bill_id} if kind == "service" else {"sale_id": bill_id})) if has_qr else "",
+        "qr_note": qr.get("note", ""),
+        "instruction": instruction,
+    })
+
+
+@app.post("/sales/<int:sale_id>/payment/record")
+def sales_record_payment(sale_id: int):
+    return _handle_record_payment("sales", sale_id)
+
+
+@app.post("/services/<int:service_id>/payment/record")
+def services_record_payment(service_id: int):
+    return _handle_record_payment("service", service_id)
+
+
+def _handle_record_payment(kind: str, bill_id: int):
+    table = "services" if kind == "service" else "sales"
+    redirect_endpoint = "service_invoice" if kind == "service" else "sales_invoice"
+    id_kw = {"service_id": bill_id} if kind == "service" else {"sale_id": bill_id}
+    status = request.form.get("payment_status", "Paid").strip()
+    if status not in ("Unpaid", "Partial", "Paid"):
+        status = "Paid"
+    reference = request.form.get("payment_reference", "").strip()[:120]
+    with db_conn() as conn:
+        bill = conn.execute(f"SELECT id FROM {table} WHERE id=?", (bill_id,)).fetchone()
+        if not bill:
+            abort(404)
+        conn.execute(
+            f"UPDATE {table} SET payment_status=?, payment_reference=?, payment_recorded_at=? WHERE id=?",
+            (status, reference, now_text(), bill_id),
+        )
+    flash(f"Payment status updated to {status}.", "success")
+    return redirect(url_for(redirect_endpoint, **id_kw))
+
+
 @app.post("/sales/<int:sale_id>/whatsapp/send")
 def sales_whatsapp_send(sale_id: int):
     return _handle_whatsapp_send("sales", sale_id)
@@ -1654,9 +1931,11 @@ def whatsapp_delivery_retry(delivery_id: int):
         include_balance_due=bool(delivery["include_balance_due"]),
         use_template=bool(delivery["use_template"]),
         template_name=delivery["template_name"],
+        send_document=(delivery["attachment_type"] != "image"),
+        send_qr=(delivery["attachment_type"] == "image"),
     )
     if result.get("ok"):
-        flash("Retry succeeded: invoice PDF sent via WhatsApp Business Cloud API.", "success")
+        flash("Retry succeeded via WhatsApp Business Cloud API.", "success")
     else:
         flash(f"Retry failed: {result.get('error')}", "error")
     return redirect(url_for(redirect_endpoint, **id_kw))
@@ -2268,6 +2547,63 @@ def whatsapp_sync_webhook_statuses():
             updated += 1
     flash(f"Synced {updated} delivery status update(s) from webhook receiver.", "success")
     return redirect(request.referrer or url_for("whatsapp_automation_settings"))
+
+
+@app.route("/settings/upi", methods=["GET", "POST"])
+def upi_payment_settings():
+    if request.method == "POST":
+        action = request.form.get("action", "save")
+        try:
+            if action == "remove_static_qr":
+                old_fn = get_setting("upi_static_qr_filename", "").strip()
+                if old_fn:
+                    old_path = (INSTANCE_DIR / old_fn).resolve()
+                    if old_path.parent == INSTANCE_DIR.resolve() and old_path.is_file():
+                        old_path.unlink()
+                set_setting("upi_static_qr_filename", "")
+                flash("Static UPI QR image removed.", "success")
+                return redirect(url_for("upi_payment_settings"))
+
+            upi_enabled = request.form.get("upi_enabled") == "1"
+            raw_vpa = request.form.get("upi_id", "").strip()
+            payee_name = validate_label(request.form.get("upi_payee_name", ""), "Payee name", required=False, max_length=80)
+            biz_name = validate_label(request.form.get("upi_business_display_name", ""), "Business display name", required=False, max_length=100)
+
+            uploaded = request.files.get("upi_static_qr")
+            static_fn = get_setting("upi_static_qr_filename", "").strip()
+            if uploaded and uploaded.filename:
+                ext = Path(uploaded.filename).suffix.lower()
+                if ext not in {".png", ".jpg", ".jpeg", ".webp"}:
+                    raise ValueError("Static UPI QR image must be PNG, JPG, or WEBP.")
+                target_name = f"upi_static_qr{ext}"
+                target_path = (INSTANCE_DIR / target_name).resolve()
+                INSTANCE_DIR.mkdir(parents=True, exist_ok=True)
+                uploaded.save(target_path)
+                if not target_path.is_file() or target_path.stat().st_size == 0:
+                    raise ValueError("Uploaded static QR image is empty.")
+                static_fn = target_name
+
+            clean_vpa = validate_upi_id(raw_vpa, required=bool(upi_enabled and not static_fn))
+            set_setting("upi_enabled", "1" if upi_enabled else "0")
+            set_setting("upi_id", clean_vpa)
+            set_setting("upi_payee_name", payee_name)
+            set_setting("upi_business_display_name", biz_name)
+            set_setting("upi_static_qr_filename", static_fn)
+            flash("UPI Payment Settings saved locally.", "success")
+            return redirect(url_for("upi_payment_settings"))
+        except (ValueError, OSError) as exc:
+            flash(str(exc), "error")
+
+    return render_template("upi_settings.html", cfg=get_upi_config())
+
+
+@app.get("/settings/upi/static-qr")
+def upi_static_qr_preview():
+    cfg = get_upi_config()
+    path = cfg.get("static_qr_path")
+    if not path or not path.is_file():
+        abort(404)
+    return send_file(path)
 
 
 @app.errorhandler(404)

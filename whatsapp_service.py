@@ -286,8 +286,8 @@ class WhatsAppCloudClient:
         """Upload a PDF file to WhatsApp Cloud API media endpoint and return its media ID."""
         if not self.is_configured():
             raise RuntimeError("WhatsApp Business Cloud API is not configured.")
-        if not pdf_path.exists():
-            raise RuntimeError("Invoice PDF file could not be found for upload.")
+        if not pdf_path.is_file() or pdf_path.stat().st_size == 0:
+            raise RuntimeError("Invoice PDF file is missing or empty and cannot be uploaded.")
         url = f"{self._base_url()}/media"
         with pdf_path.open("rb") as fh:
             resp = requests.post(
@@ -440,6 +440,168 @@ class WhatsAppCloudClient:
                     to_digits=wa_digits,
                     media_id=media_id,
                     filename=filename,
+                    caption=caption,
+                )
+            return {
+                "ok": True,
+                "status": "Accepted by WhatsApp",
+                "media_id": media_id,
+                "wa_message_id": msg_id,
+                "error": "",
+            }
+        except (RuntimeError, requests.RequestException, OSError) as exc:
+            return {
+                "ok": False,
+                "status": "Failed",
+                "media_id": media_id,
+                "wa_message_id": "",
+                "error": str(exc),
+            }
+
+    def upload_image_media(self, image_path: Path, filename: str, mime_type: str = "image/png") -> str:
+        """Upload a PNG/JPEG image to WhatsApp Cloud API media endpoint and return its media ID."""
+        if not self.is_configured():
+            raise RuntimeError("WhatsApp Business Cloud API is not configured.")
+        if not image_path.is_file() or image_path.stat().st_size == 0:
+            raise RuntimeError("UPI QR image file is missing or empty and cannot be uploaded.")
+        url = f"{self._base_url()}/media"
+        with image_path.open("rb") as fh:
+            resp = requests.post(
+                url,
+                headers=self._auth_headers(),
+                data={"messaging_product": "whatsapp", "type": mime_type},
+                files={"file": (filename, fh, mime_type)},
+                timeout=self.timeout,
+            )
+        if not resp.ok:
+            raise RuntimeError(_safe_error_detail(resp))
+        data = resp.json()
+        media_id = str(data.get("id") or "").strip()
+        if not media_id:
+            raise RuntimeError("WhatsApp image upload did not return a media ID.")
+        return media_id
+
+    def send_image_message(self, to_digits: str, media_id: str, caption: str) -> str:
+        """Send a WhatsApp image message referencing an uploaded media ID."""
+        url = f"{self._base_url()}/messages"
+        safe_caption = sanitize_message_text(caption)[:1024]
+        payload = {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": to_digits,
+            "type": "image",
+            "image": {
+                "id": media_id,
+                "caption": safe_caption,
+            },
+        }
+        resp = requests.post(
+            url,
+            headers={**self._auth_headers(), "Content-Type": "application/json"},
+            json=payload,
+            timeout=self.timeout,
+        )
+        if not resp.ok:
+            raise RuntimeError(_safe_error_detail(resp))
+        data = resp.json()
+        messages = data.get("messages") or []
+        msg_id = str(messages[0].get("id") or "").strip() if messages else ""
+        if not msg_id:
+            raise RuntimeError("WhatsApp image message API did not return a message ID.")
+        return msg_id
+
+    def send_template_image_message(
+        self,
+        to_digits: str,
+        media_id: str,
+        template_name: str,
+        language_code: str = "en",
+        body_params: list[str] | None = None,
+    ) -> str:
+        """Send an approved WhatsApp message template with an image header."""
+        url = f"{self._base_url()}/messages"
+        components: list[dict[str, Any]] = [
+            {
+                "type": "header",
+                "parameters": [{"type": "image", "image": {"id": media_id}}],
+            }
+        ]
+        if body_params:
+            components.append({
+                "type": "body",
+                "parameters": [{"type": "text", "text": str(p)} for p in body_params],
+            })
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": to_digits,
+            "type": "template",
+            "template": {
+                "name": template_name,
+                "language": {"code": language_code or "en"},
+                "components": components,
+            },
+        }
+        resp = requests.post(
+            url,
+            headers={**self._auth_headers(), "Content-Type": "application/json"},
+            json=payload,
+            timeout=self.timeout,
+        )
+        if not resp.ok:
+            raise RuntimeError(_safe_error_detail(resp))
+        data = resp.json()
+        messages = data.get("messages") or []
+        msg_id = str(messages[0].get("id") or "").strip() if messages else ""
+        if not msg_id:
+            raise RuntimeError("WhatsApp image template API did not return a message ID.")
+        return msg_id
+
+    def send_upi_qr_image(
+        self,
+        *,
+        to_phone: str,
+        image_path: Path,
+        filename: str,
+        mime_type: str,
+        caption: str,
+        use_template: bool = False,
+        template_name: str = "",
+        language_code: str = "en",
+        template_body_params: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Upload UPI QR image and send via WhatsApp Cloud API. Never raises for API/network errors."""
+        if not self.is_configured():
+            return {
+                "ok": False,
+                "status": "Not configured",
+                "media_id": "",
+                "wa_message_id": "",
+                "error": "WhatsApp Business Cloud API credentials are not configured.",
+            }
+        _, wa_digits = normalize_indian_mobile(to_phone)
+        if not wa_digits:
+            return {
+                "ok": False,
+                "status": "Failed",
+                "media_id": "",
+                "wa_message_id": "",
+                "error": "Customer mobile number is missing or invalid.",
+            }
+        media_id = ""
+        try:
+            media_id = self.upload_image_media(image_path, filename, mime_type=mime_type)
+            if use_template and template_name.strip():
+                msg_id = self.send_template_image_message(
+                    to_digits=wa_digits,
+                    media_id=media_id,
+                    template_name=template_name.strip(),
+                    language_code=language_code or "en",
+                    body_params=template_body_params,
+                )
+            else:
+                msg_id = self.send_image_message(
+                    to_digits=wa_digits,
+                    media_id=media_id,
                     caption=caption,
                 )
             return {

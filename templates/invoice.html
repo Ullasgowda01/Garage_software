@@ -153,8 +153,8 @@
 
       {% if not wa_api_configured %}
       <div class="notice-box wa-setup-notice">
-        <b>WhatsApp Business Cloud API is not configured yet</b>
-        <p>Automatic PDF attachment requires server environment variables (<code>WHATSAPP_ACCESS_TOKEN</code> and <code>WHATSAPP_PHONE_NUMBER_ID</code>). Configure them on the server and verify status in <b>Shop & Backup Settings</b>. Manual sharing below opens WhatsApp with your formatted message — please attach the downloaded PDF before sending.</p>
+        <b>Automatic Cloud API Sending is not configured yet</b>
+        <p>Configure your WhatsApp Business Cloud API credentials in <b>Settings → WhatsApp Automation</b> for automatic PDF/QR delivery. You can still use <b>Manual WhatsApp Sharing</b> below — it saves the latest PDF{% if upi_qr.generated %} and UPI QR{% endif %}, copies your message, and opens WhatsApp for you to attach and send.</p>
       </div>
       {% endif %}
 
@@ -189,15 +189,26 @@
           <button type="button" class="btn btn-outline btn-small" id="wa-restore-default">Restore Default Message</button>
           <div class="wa-primary-actions">
             {% if whatsapp.valid %}
-            <a class="btn btn-outline" id="wa-manual-link" href="{{ whatsapp.url }}" target="_blank" rel="noopener noreferrer" data-wa-manual>Manual Share (attach PDF)</a>
+            <button class="btn btn-outline" type="button" id="wa-manual-btn" data-wa-manual-prepare>Manual Share (prepare PDF{% if upi_qr.generated %} + QR{% endif %})</button>
             {% else %}
-            <button class="btn btn-outline" type="button" data-whatsapp-missing="{{ whatsapp.error }}">Manual Share (attach PDF)</button>
+            <button class="btn btn-outline" type="button" data-whatsapp-missing="{{ whatsapp.error }}">Manual Share (prepare PDF)</button>
             {% endif %}
-            <button type="submit" class="btn btn-whatsapp{% if not wa_api_configured or not whatsapp.valid %} is-disabled{% endif %}"{% if not wa_api_configured or not whatsapp.valid %} disabled{% endif %}>Send Invoice PDF on WhatsApp</button>
+            <button type="submit" class="btn btn-whatsapp{% if not wa_api_configured or not whatsapp.valid %} is-disabled{% endif %}"{% if not wa_api_configured or not whatsapp.valid %} disabled{% endif %}>Send Invoice PDF{% if upi_qr.generated %} + UPI QR{% endif %} via Cloud API</button>
           </div>
         </div>
-        <p class="field-help">Manual sharing opens WhatsApp with the text above only; download and attach the invoice PDF before sending. Automated PDF delivery uses the official WhatsApp Business Cloud API when configured.</p>
+        <p class="field-help"><b>Automatic Cloud API:</b> uploads PDF{% if upi_qr.generated %} and UPI QR{% endif %} directly via Meta API. <b>Manual Share:</b> saves files locally, copies message, opens WhatsApp &amp; File Explorer so you can attach and send.</p>
       </form>
+
+      <div class="notice-box" id="wa-manual-panel" hidden style="margin-top:14px">
+        <b id="wa-manual-instruction">WhatsApp is open. Please attach the invoice PDF before sending.</b>
+        <p id="wa-manual-qr-note" class="small-copy" style="margin:4px 0 10px"></p>
+        <div class="wa-primary-actions">
+          <button type="button" class="btn btn-outline btn-small" id="wa-open-pdf-btn">Open Invoice PDF</button>
+          <button type="button" class="btn btn-outline btn-small" id="wa-open-qr-btn" hidden>Open Payment QR</button>
+          <button type="button" class="btn btn-outline btn-small" id="wa-open-folder-btn">Open Files Folder</button>
+          <button type="button" class="btn btn-outline btn-small" id="wa-copy-again-btn">Copy Message Again</button>
+        </div>
+      </div>
 
       {% if wa_deliveries %}
       <div class="wa-delivery-log">
@@ -207,6 +218,7 @@
           <div class="wa-delivery-row">
             <div>
               <span class="wa-status-pill status-{{ d.status|lower|replace(' ', '-') }}">{{ d.status }}</span>
+              <span class="subtle-tag">{{ 'UPI QR' if d.attachment_type == 'image' else 'PDF' }}</span>
               <b>{{ d.invoice_no }}{% if d.pdf_revision_no > 0 %} (Rev #{{ d.pdf_revision_no }}){% endif %}</b>
               <small>{{ d.updated_at }} · {{ d.recipient_phone or 'No mobile' }}</small>
               {% if d.error_message %}<small class="wa-error-text">{{ d.error_message }}</small>{% endif %}
@@ -225,12 +237,51 @@
   </section>
 
   <section class="invoice-revisions no-print">
+    <div class="panel">
+      <div class="panel-heading">
+        <div>
+          <h2>UPI Payment QR &amp; Payment Confirmation</h2>
+          <p>Payment mode: <b>{{ bill.payment_mode }}</b> · Recorded status: <b>{{ bill.payment_status or 'Unpaid' }}</b>{% if bill.payment_reference %} (Ref: {{ bill.payment_reference }}){% endif %}</p>
+        </div>
+        {% if upi_qr.generated %}
+        <a class="btn btn-outline btn-small" href="{{ url_for('service_upi_qr', service_id=bill.id, download=1) if kind=='service' else url_for('sales_upi_qr', sale_id=bill.id, download=1) }}" data-desktop-save data-kind="png" data-filename="{{ upi_qr.filename }}">⬇ Download Payment QR</a>
+        {% endif %}
+      </div>
+      {% if bill.payment_mode == 'UPI' %}
+        {% if upi_qr.generated %}
+        <div style="display:flex;flex-wrap:wrap;gap:18px;align-items:center;margin-bottom:14px">
+          <img src="{{ url_for('service_upi_qr', service_id=bill.id) if kind=='service' else url_for('sales_upi_qr', sale_id=bill.id) }}" alt="UPI Payment QR" style="width:150px;height:150px;border:1px solid #dce5f2;border-radius:9px;padding:6px;background:#fff">
+          <div style="flex:1;min-width:220px">
+            <p style="margin:0 0 6px;font-size:12px"><b>{{ 'Dynamic UPI QR' if upi_qr.mode == 'dynamic' else 'Static UPI QR' }}</b> — Balance Due: <b>₹{{ '%.2f'|format(upi_qr.amount) }}</b></p>
+            <p class="muted" style="margin:0 0 8px">{{ upi_qr.note }}</p>
+            <p class="field-help" style="margin:0">Generating a QR never marks an invoice as Paid. Confirm payment below only after verifying receipt.</p>
+          </div>
+        </div>
+        {% else %}
+        <p class="muted" style="margin-bottom:12px">{{ upi_qr.note or 'Configure UPI settings to generate a payment QR.' }}</p>
+        {% endif %}
+      {% else %}
+      <p class="muted" style="margin-bottom:12px">UPI QR is generated automatically when Payment Mode is set to <b>UPI</b> and Balance Due is greater than ₹0.00.</p>
+      {% endif %}
+
+      <form method="post" action="{{ url_for('services_record_payment', service_id=bill.id) if kind=='service' else url_for('sales_record_payment', sale_id=bill.id) }}" class="form-grid three" style="align-items:end">
+        <label>Payment status<select name="payment_status">{% for st in ['Unpaid', 'Partial', 'Paid'] %}<option {% if (bill.payment_status or 'Unpaid') == st %}selected{% endif %}>{{ st }}</option>{% endfor %}</select></label>
+        <label>UPI / transaction reference<input name="payment_reference" value="{{ bill.payment_reference or '' }}" maxlength="120" placeholder="UTR / Transaction ID"></label>
+        <div class="form-actions" style="margin-top:0"><button type="submit" class="btn btn-outline">Save Payment Confirmation</button></div>
+      </form>
+    </div>
+  </section>
+
+  <section class="invoice-revisions no-print">
     {% set doc_no = bill.invoice_no %}
     {% set is_purchase = False %}
     {% include '_revision_history.html' %}
   </section>
 
   <script type="application/json" id="wa-defaults">{{ {
+    "kind": kind,
+    "bill_id": bill.id,
+    "prepare_url": url_for('services_whatsapp_prepare_manual', service_id=bill.id) if kind=='service' else url_for('sales_whatsapp_prepare_manual', sale_id=bill.id),
     "wa_digits": whatsapp.wa_digits or "",
     "without_balance": whatsapp.message_without_balance,
     "with_balance": whatsapp.message_with_balance
@@ -241,19 +292,13 @@
       const defaults = defaultsEl ? JSON.parse(defaultsEl.textContent) : null;
       const textarea = document.getElementById("wa-message-text");
       const balanceCheckbox = document.getElementById("wa-include-balance");
-      const manualLink = document.getElementById("wa-manual-link");
       const restoreBtn = document.getElementById("wa-restore-default");
-
-      function updateManualHref() {
-        if (!manualLink || !defaults || !defaults.wa_digits || !textarea) return;
-        const clean = textarea.value.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-        manualLink.href = "https://wa.me/" + defaults.wa_digits + "?text=" + encodeURIComponent(clean);
-      }
+      const manualPanel = document.getElementById("wa-manual-panel");
+      let lastPrepared = null;
 
       if (balanceCheckbox && textarea && defaults) {
         balanceCheckbox.addEventListener("change", function () {
           textarea.value = balanceCheckbox.checked ? defaults.with_balance : defaults.without_balance;
-          updateManualHref();
         });
       }
 
@@ -262,27 +307,100 @@
           textarea.value = (balanceCheckbox && balanceCheckbox.checked)
             ? defaults.with_balance
             : defaults.without_balance;
-          updateManualHref();
         });
       }
 
-      if (textarea) {
-        textarea.addEventListener("input", updateManualHref);
+      async function copyText(text) {
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.copy_text) {
+          await window.pywebview.api.copy_text(text);
+          return;
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text).catch(() => {});
+        }
+      }
+
+      async function prepareManualShare() {
+        if (!defaults || !textarea) return;
+        const includeBal = !!(balanceCheckbox && balanceCheckbox.checked);
+        const msg = textarea.value;
+        const notice = document.querySelector("[data-whatsapp-notice]");
+
+        let res = null;
+        if (window.pywebview && window.pywebview.api && window.pywebview.api.prepare_manual_whatsapp) {
+          res = await window.pywebview.api.prepare_manual_whatsapp(defaults.kind, defaults.bill_id, msg, includeBal);
+        } else {
+          const resp = await fetch(defaults.prepare_url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message_text: msg, include_balance_due: includeBal }),
+          });
+          res = await resp.json();
+          if (res && res.ok) {
+            await copyText(res.message);
+            window.open(res.wa_url, "_blank", "noopener,noreferrer");
+          }
+        }
+
+        if (!res || !res.ok) {
+          if (notice) {
+            notice.className = "flash error";
+            notice.textContent = (res && res.error) || "Could not prepare WhatsApp files.";
+            notice.hidden = false;
+          }
+          return;
+        }
+
+        lastPrepared = res;
+        if (notice) {
+          notice.className = "flash info";
+          notice.textContent = res.instruction;
+          notice.hidden = false;
+        }
+        if (manualPanel) {
+          document.getElementById("wa-manual-instruction").textContent = res.instruction;
+          const qrNote = document.getElementById("wa-manual-qr-note");
+          qrNote.textContent = res.qr_note || "";
+          const qrBtn = document.getElementById("wa-open-qr-btn");
+          qrBtn.hidden = !res.has_qr;
+          manualPanel.hidden = false;
+        }
       }
 
       document.addEventListener("click", function (event) {
         const dismiss = event.target.closest("[data-dismiss]");
         if (dismiss) dismiss.closest(".flash")?.remove();
 
-        const manualBtn = event.target.closest("[data-wa-manual]");
-        if (manualBtn) {
-          updateManualHref();
-          const notice = document.querySelector("[data-whatsapp-notice]");
-          if (notice) {
-            notice.className = "flash info";
-            notice.textContent = "WhatsApp opened with your prepared message. Please attach the downloaded invoice PDF before sending.";
-            notice.hidden = false;
+        if (event.target.closest("[data-wa-manual-prepare]")) {
+          prepareManualShare();
+        }
+
+        if (event.target.closest("#wa-open-pdf-btn") && lastPrepared) {
+          if (window.pywebview && window.pywebview.api && window.pywebview.api.open_export_file) {
+            window.pywebview.api.open_export_file(lastPrepared.pdf_path);
+          } else {
+            window.open(lastPrepared.pdf_url, "_blank", "noopener,noreferrer");
           }
+        }
+
+        if (event.target.closest("#wa-open-qr-btn") && lastPrepared && lastPrepared.has_qr) {
+          if (window.pywebview && window.pywebview.api && window.pywebview.api.open_export_file) {
+            window.pywebview.api.open_export_file(lastPrepared.qr_path);
+          } else {
+            window.open(lastPrepared.qr_url, "_blank", "noopener,noreferrer");
+          }
+        }
+
+        if (event.target.closest("#wa-open-folder-btn") && lastPrepared) {
+          if (window.pywebview && window.pywebview.api && window.pywebview.api.open_exports_folder) {
+            window.pywebview.api.open_exports_folder(lastPrepared.pdf_path);
+          } else {
+            window.open(lastPrepared.pdf_url, "_blank", "noopener,noreferrer");
+          }
+        }
+
+        if (event.target.closest("#wa-copy-again-btn") && textarea) {
+          copyText(textarea.value);
         }
 
         const waMissing = event.target.closest("[data-whatsapp-missing]");

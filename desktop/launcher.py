@@ -61,7 +61,7 @@ def _open_in_os(target: Path, select_folder: bool = False) -> None:
 
 
 class DesktopBridge:
-    """Secure Python-JS bridge for native Windows Save As dialogs and opening exported files."""
+    """Secure Python-JS bridge for native Windows Save As dialogs, manual WhatsApp sharing, and opening exported files."""
 
     def __init__(self, base_url: str, exports_dir: Path, logger: logging.Logger) -> None:
         self.base_url = base_url.rstrip("/")
@@ -73,6 +73,88 @@ class DesktopBridge:
 
     def attach_window(self, window: Any) -> None:
         self.window = window
+
+    def _copy_to_clipboard(self, text: str) -> bool:
+        try:
+            import tkinter as tk
+            root = tk.Tk()
+            root.withdraw()
+            root.clipboard_clear()
+            root.clipboard_append(text)
+            root.update()
+            root.destroy()
+            return True
+        except Exception:
+            return False
+
+    def copy_text(self, text: str) -> dict[str, Any]:
+        ok = self._copy_to_clipboard(str(text or ""))
+        return {"ok": ok}
+
+    def prepare_manual_whatsapp(
+        self,
+        kind: str,
+        bill_id: int,
+        message_text: str = "",
+        include_balance_due: bool = False,
+    ) -> dict[str, Any]:
+        """Prepare latest PDF (+ UPI QR if applicable) in exports/, copy message, open WhatsApp & Explorer."""
+        try:
+            import json as _json
+            endpoint = f"/services/{int(bill_id)}/whatsapp/prepare-manual" if kind == "service" else f"/sales/{int(bill_id)}/whatsapp/prepare-manual"
+            payload = _json.dumps({
+                "message_text": message_text,
+                "include_balance_due": bool(include_balance_due),
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{self.base_url}{endpoint}",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                data = _json.loads(resp.read().decode("utf-8"))
+            if not data.get("ok"):
+                return {"ok": False, "error": data.get("error") or "Could not prepare WhatsApp files."}
+
+            pdf_path = Path(data["pdf_path"]).resolve()
+            if pdf_path.parent != self.exports_dir or not pdf_path.is_file():
+                return {"ok": False, "error": "Generated invoice PDF could not be verified."}
+            self._approved_saved_files.add(pdf_path)
+
+            qr_path_str = data.get("qr_path") or ""
+            if qr_path_str:
+                qr_path = Path(qr_path_str).resolve()
+                if qr_path.parent == self.exports_dir and qr_path.is_file():
+                    self._approved_saved_files.add(qr_path)
+
+            self._copy_to_clipboard(data.get("message", ""))
+            # Open WhatsApp chat in default browser / WhatsApp Desktop
+            import webbrowser
+            webbrowser.open(data["wa_url"])
+            # Open Windows Explorer with the PDF (and QR in same exports folder) selected
+            _open_in_os(pdf_path, select_folder=True)
+            self.logger.info("Prepared manual WhatsApp share for %s #%s (has_qr=%s)", kind, bill_id, data.get("has_qr"))
+            return data
+        except Exception as exc:
+            self.logger.exception("Manual WhatsApp share preparation failed")
+            return {"ok": False, "error": str(exc)}
+
+    def open_export_file(self, file_path: str) -> dict[str, Any]:
+        target = Path(str(file_path)).resolve()
+        if (target.parent != self.exports_dir and target not in self._approved_saved_files) or not target.is_file():
+            return {"ok": False, "error": "File is not available."}
+        _open_in_os(target, select_folder=False)
+        return {"ok": True}
+
+    def open_exports_folder(self, file_path: str = "") -> dict[str, Any]:
+        if file_path:
+            target = Path(str(file_path)).resolve()
+            if (target.parent == self.exports_dir or target in self._approved_saved_files) and target.exists():
+                _open_in_os(target, select_folder=True)
+                return {"ok": True}
+        _open_in_os(self.exports_dir, select_folder=False)
+        return {"ok": True}
 
     def _stage_export(self, url_path: str, suggested_filename: str) -> Path:
         if not url_path.startswith("/") or url_path.startswith("//"):
