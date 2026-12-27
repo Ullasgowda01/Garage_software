@@ -3564,12 +3564,16 @@ def service_new():
                             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (
                                 service_id, "labour", None, ln["item_name"], 1, ln["rate"], ln["gross_amount"],
-                                ln["gst_rate"], "", "Taxable",
+                                ln["gst_rate"], ln.get("hsn_code", ""), ln.get("tax_classification", "Taxable"),
                                 ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
                             ),
                         )
                 bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
-                items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
+                items = conn.execute(
+                    "SELECT si.*, COALESCE(p.part_no, '') AS part_no FROM service_items si "
+                    "LEFT JOIN parts p ON p.id=si.part_id WHERE si.service_id=? ORDER BY si.id",
+                    (service_id,),
+                ).fetchall()
             ensure_invoice_pdf("service", bill, items, revision_count=0)
             flash(f"Service invoice {invoice_no} created. Used parts have been deducted from stock.", "success")
             if get_setting("whatsapp_auto_send", "0") == "1" and whatsapp_consent and customer_phone:
@@ -3814,7 +3818,7 @@ def service_edit(service_id: int):
                             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (
                                 service_id, "labour", None, ln["item_name"], 1, ln["rate"], ln["gross_amount"],
-                                ln["gst_rate"], "", "Taxable",
+                                ln["gst_rate"], ln.get("hsn_code", ""), ln.get("tax_classification", "Taxable"),
                                 ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
                             ),
                         )
@@ -3930,7 +3934,11 @@ def service_pdf(service_id: int):
         bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
         if not bill:
             abort(404)
-        items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
+        items = conn.execute(
+            "SELECT si.*, COALESCE(p.part_no, '') AS part_no FROM service_items si "
+            "LEFT JOIN parts p ON p.id=si.part_id WHERE si.service_id=? ORDER BY si.id",
+            (service_id,),
+        ).fetchall()
         rev_count = get_revision_count(conn, "service", service_id)
     pdf_path = ensure_invoice_pdf("service", bill, items, revision_count=rev_count)
     return send_file(pdf_path, as_attachment=True, download_name=invoice_pdf_filename(bill["invoice_no"], rev_count), mimetype="application/pdf")
