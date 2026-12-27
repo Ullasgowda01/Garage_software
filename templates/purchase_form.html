@@ -34,7 +34,7 @@
         <h2>Purchased spare parts</h2>
         <p>Choose an item already in stock, or create a new item directly here.</p>
       </div>
-      <div class="panel-actions"><button class="btn btn-outline btn-small" type="button" data-open-quick-part>＋ New
+      <div class="panel-actions"><input type="search" placeholder="Filter parts &amp; tyres..." data-filter-select="#purchase-rows" style="max-width:190px"><button class="btn btn-outline btn-small" type="button" data-open-quick-part>＋ New
           spare part</button><button class="btn btn-outline btn-small" type="button" data-add-row="purchase">＋ Add
           item</button></div>
     </div>
@@ -56,7 +56,7 @@
           <tr class="line-row">
             <td><select name="part_id" class="part-select" required>
                 <option value="">Select a part</option>{% for p in parts %}<option value="{{ p.id }}"
-                  data-stock="{{ p.qty }}" data-rate="{{ p.purchase_price }}" {% if p.id == item.part_id %}selected{% endif %}>{{ p.name }} ({{ p.part_no }})</option>{%
+                  data-stock="{{ p.qty }}" data-rate="{{ p.purchase_price }}" data-gst="{{ p.gst_rate or 0 }}" {% if p.id == item.part_id %}selected{% endif %}>[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>{%
                 endfor %}<option value="__create__">＋ Create a new spare part…</option>
               </select></td>
             <td class="available-cell">—</td>
@@ -72,7 +72,7 @@
           <tr class="line-row">
             <td><select name="part_id" class="part-select" required>
                 <option value="">Select a part</option>{% for p in parts %}<option value="{{ p.id }}"
-                  data-stock="{{ p.qty }}" data-rate="{{ p.purchase_price }}">{{ p.name }} ({{ p.part_no }})</option>{%
+                  data-stock="{{ p.qty }}" data-rate="{{ p.purchase_price }}" data-gst="{{ p.gst_rate or 0 }}">[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>{%
                 endfor %}<option value="__create__">＋ Create a new spare part…</option>
               </select></td>
             <td class="available-cell">—</td>
@@ -105,7 +105,7 @@
   <tr class="line-row">
     <td><select name="part_id" class="part-select" required>
         <option value="">Select a part</option>{% for p in parts %}<option value="{{ p.id }}" data-stock="{{ p.qty }}"
-          data-rate="{{ p.purchase_price }}">{{ p.name }} ({{ p.part_no }})</option>{% endfor %}<option
+          data-rate="{{ p.purchase_price }}" data-gst="{{ p.gst_rate or 0 }}">[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>{% endfor %}<option
           value="__create__">＋ Create a new spare part…</option>
       </select></td>
     <td class="available-cell">—</td>
@@ -146,7 +146,17 @@
             value="0" required></label>
         <label>Selling price (₹) <input name="sale_price" type="number" min="0" max="100000000" step="0.01" value="0"
             required></label>
+        <label>Tax classification <select name="tax_classification">
+            {% for tc in tax_classifications %}
+            <option value="{{ tc }}" {% if tc == 'Taxable' %}selected{% endif %}>{{ tc }}</option>
+            {% endfor %}
+          </select></label>
+        <label>GST percentage (%) <input name="gst_rate" type="number" min="0" max="100" step="0.01" value="0"
+            list="gst-rate-options" placeholder="0, 5, 12, 18, 28"></label>
+        <label>HSN code (optional) <input name="hsn_code" maxlength="12" pattern="[A-Za-z0-9]{2,12}"
+            placeholder="e.g. 27101980"></label>
       </div>
+      <datalist id="gst-rate-options">{% for r in gst_rates %}<option value="{{ '%g'|format(r) }}">{% endfor %}</datalist>
       <p class="field-help modal-help">Enter the received quantity in the purchase row after creating the item. Stock
         increases only when you save this purchase.</p>
       <p class="modal-status" data-quick-part-status role="status" aria-live="polite"></p>

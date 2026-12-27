@@ -1,0 +1,59 @@
+{% extends 'base.html' %}{% block title %}Tyre Inventory{% endblock %}{% block breadcrumb %}Tyre Management › Inventory{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">TYRE INVENTORY</p>
+    <h1>Tyre Inventory</h1>
+    <p class="muted">Search tyres by brand, model, size, code, manufacturer or vehicle category.</p>
+  </div>
+  <div class="heading-actions">
+    <a class="btn btn-outline" href="{{ url_for('export_tyres') }}" data-desktop-save data-kind="csv" data-filename="SwarnaGowri_Tyre_Stock_{{ today.replace('-', '') }}.csv">⇩ Export CSV</a>
+    <a class="btn btn-primary" href="{{ url_for('tyre_form') }}">＋ Add new tyre</a>
+  </div>
+</div>
+
+<form class="search-toolbar" method="get">
+  <div class="search-box"><span>⌕</span><input name="q" maxlength="100" value="{{ q }}" placeholder="Search brand, model, size (e.g. 90/90-12), code..."></div>
+  <label class="checkbox-label"><input type="checkbox" name="low" value="1" {% if low_only %}checked{% endif %}> Low stock only</label>
+  <button class="btn btn-outline" type="submit">Search</button>
+  {% if q or low_only %}<a class="text-link" href="{{ url_for('tyres_list') }}">Clear</a>{% endif %}
+</form>
+
+<div class="panel">
+  <div class="panel-heading"><div><h2>Tyre catalogue</h2><p>{{ tyres|length }} matching tyres</p></div><span class="subtle-tag">Shared stock with Sales &amp; Service billing</span></div>
+  {% if tyres %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Tyre details</th>
+          <th>Size / Type</th>
+          <th>GST / HSN</th>
+          <th>Purchase</th>
+          <th>Selling</th>
+          <th>Available</th>
+          <th>Min.</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for t in tyres %}
+        <tr>
+          <td><b>{{ t.brand or t.name }} {{ t.model or '' }}</b><small class="cell-sub">{{ t.part_no }}{% if t.vehicle_category %} · {{ t.vehicle_category }}{% endif %}</small></td>
+          <td>{{ t.tyre_size or '—' }}<small class="cell-sub">{{ t.tube_type or 'Tubeless' }} · {{ t.position or 'Both' }}</small></td>
+          <td>{{ '%g'|format(t.gst_rate or 0) }}%<small class="cell-sub">{{ t.tax_classification or 'Taxable' }}{% if t.hsn_code %} · HSN {{ t.hsn_code }}{% endif %}</small></td>
+          <td>₹{{ '%.2f'|format(t.purchase_price) }}</td>
+          <td>₹{{ '%.2f'|format(t.sale_price) }}</td>
+          <td>{% if t.qty <= t.min_qty %}<span class="stock-pill low">{{ '%.3g'|format(t.qty) }} pcs</span>{% else %}<span class="stock-pill good">{{ '%.3g'|format(t.qty) }} pcs</span>{% endif %}</td>
+          <td>{{ '%.3g'|format(t.min_qty) }} pcs</td>
+          <td><a class="table-action" href="{{ url_for('tyre_form', tyre_id=t.id) }}">Edit</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state"><span>◎</span><b>No tyres found</b><small>Add your first tyre to start tracking tyre stock.</small><a class="btn btn-primary" href="{{ url_for('tyre_form') }}">Add new tyre</a></div>
+  {% endif %}
+</div>
+{% endblock %}

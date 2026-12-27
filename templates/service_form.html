@@ -54,10 +54,10 @@
     <div class="panel form-panel">
         <div class="panel-heading">
             <div>
-                <h2>Spare parts used</h2>
-                <p>Selected parts will be deducted from inventory.</p>
-            </div><button class="btn btn-outline btn-small" type="button" data-add-row="service-part">＋ Add
-                part</button>
+                <h2>Spare parts &amp; tyres used</h2>
+                <p>Selected spare parts and tyres will be deducted from inventory.</p>
+            </div><div class="panel-actions"><input type="search" placeholder="Filter parts &amp; tyres..." data-filter-select="#service-part-rows" style="max-width:200px"><button class="btn btn-outline btn-small" type="button" data-add-row="service-part">＋ Add
+                part / tyre</button></div>
         </div>
         <div class="table-wrap">
             <table class="entry-table">
@@ -79,7 +79,7 @@
                                 <option value="">Select a part (optional)</option>
                                 {% for p in parts %}
                                 {% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}
-                                <option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" {% if p.id == item.part_id %}selected{% endif %}>{{ p.name }} ({{ p.part_no }})</option>
+                                <option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}" {% if p.id == item.part_id %}selected{% endif %}>[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>
                                 {% endfor %}
                             </select></td>
                         <td class="available-cell">—</td>
@@ -96,7 +96,7 @@
                     <tr class="line-row">
                         <td><select name="part_part_id" class="part-select">
                                 <option value="">Select a part (optional)</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option
-                                    value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}">{{ p.name
+                                    value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}">[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name
                                     }} ({{ p.part_no }})</option>{% endfor %}
                             </select></td>
                         <td class="available-cell">—</td>
@@ -173,7 +173,7 @@
     <tr class="line-row">
         <td><select name="part_part_id" class="part-select">
                 <option value="">Select a part (optional)</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option value="{{ p.id }}"
-                    data-stock="{{ avail }}" data-rate="{{ p.sale_price }}">{{ p.name }} ({{ p.part_no }})</option>{%
+                    data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}">[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>{%
                 endfor %}
             </select></td>
         <td class="available-cell">—</td>

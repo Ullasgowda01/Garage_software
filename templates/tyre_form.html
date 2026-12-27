@@ -1,0 +1,56 @@
+{% extends 'base.html' %}{% block title %}{{ 'Edit Tyre' if tyre else 'Add New Tyre' }}{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('tyres_list') }}">Tyre Inventory</a> › {{ 'Edit Tyre' if tyre else 'Add New Tyre' }}{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">TYRE MASTER</p>
+    <h1>{{ 'Edit tyre' if tyre else 'Add new tyre' }}</h1>
+    <p class="muted">Configure brand, size, tube type, pricing, GST and stock thresholds.</p>
+  </div>
+  <a class="btn btn-outline" href="{{ url_for('tyres_list') }}">← Back to tyre inventory</a>
+</div>
+
+<form method="post" class="panel form-panel">
+  <div class="form-grid three">
+    <label>Tyre product code <input name="part_no" required maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\/\-]{1,31}"
+        title="Use 2–32 letters, numbers, dots, hyphens or slashes" value="{{ tyre.part_no if tyre else '' }}" placeholder="e.g. TYR-MRF-909012"></label>
+    <label>Brand <input name="brand" maxlength="50" data-label-field value="{{ tyre.brand if tyre else '' }}" placeholder="e.g. MRF / CEAT / TVS"></label>
+    <label>Manufacturer <input name="manufacturer" maxlength="60" data-label-field value="{{ tyre.manufacturer if tyre else '' }}" placeholder="e.g. MRF Limited"></label>
+    <label>Model <input name="model" maxlength="60" value="{{ tyre.model if tyre else '' }}" placeholder="e.g. Nylogrip Zapper"></label>
+    <label>Tyre size <input name="tyre_size" maxlength="40" value="{{ tyre.tyre_size if tyre else '' }}" placeholder="e.g. 90/90-12"></label>
+    <label>Vehicle category <input name="vehicle_category" maxlength="40" value="{{ tyre.vehicle_category if tyre else '' }}" placeholder="e.g. Scooter / Motorcycle"></label>
+    <label>Width (optional) <input name="width" maxlength="20" value="{{ tyre.width if tyre else '' }}" placeholder="e.g. 90"></label>
+    <label>Aspect ratio (optional) <input name="aspect_ratio" maxlength="20" value="{{ tyre.aspect_ratio if tyre else '' }}" placeholder="e.g. 90"></label>
+    <label>Rim diameter (optional) <input name="rim_diameter" maxlength="20" value="{{ tyre.rim_diameter if tyre else '' }}" placeholder="e.g. 12"></label>
+    <label>Tube / Tubeless <select name="tube_type">
+        {% for tt in ['Tubeless', 'Tube', 'Tube / Tubeless'] %}
+        <option value="{{ tt }}" {% if (tyre and tyre.tube_type == tt) or (not tyre and tt == 'Tubeless') %}selected{% endif %}>{{ tt }}</option>
+        {% endfor %}
+      </select></label>
+    <label>Position <select name="position">
+        {% for pos in ['Both', 'Front', 'Rear'] %}
+        <option value="{{ pos }}" {% if (tyre and tyre.position == pos) or (not tyre and pos == 'Both') %}selected{% endif %}>{{ pos }}</option>
+        {% endfor %}
+      </select></label>
+    <label>Supplier (optional) <input name="supplier_name" maxlength="100" value="{{ tyre.supplier_name if tyre else '' }}" placeholder="Preferred supplier"></label>
+    <label>Purchase price (₹) <input type="number" step="0.01" min="0" max="100000000" name="purchase_price" value="{{ tyre.purchase_price if tyre else '0.00' }}" required></label>
+    <label>Selling price (₹) <input type="number" step="0.01" min="0" max="100000000" name="sale_price" value="{{ tyre.sale_price if tyre else '0.00' }}" required></label>
+    <label>Tax classification <select name="tax_classification">
+        {% for tc in tax_classifications %}
+        <option value="{{ tc }}" {% if (tyre and tyre.tax_classification == tc) or (not tyre and tc == 'Taxable') %}selected{% endif %}>{{ tc }}</option>
+        {% endfor %}
+      </select></label>
+    <label>GST percentage (%) <input type="number" step="0.01" min="0" max="100" name="gst_rate" list="gst-rate-options"
+        value="{{ '%.2f'|format(tyre.gst_rate|float) if tyre else '0' }}" placeholder="0, 5, 12, 18, 28"></label>
+    <label>HSN code (optional) <input name="hsn_code" maxlength="12" pattern="[A-Za-z0-9]{2,12}" value="{{ tyre.hsn_code if tyre else '' }}" placeholder="e.g. 40114010"></label>
+    <datalist id="gst-rate-options">{% for r in gst_rates %}<option value="{{ '%g'|format(r) }}">{% endfor %}</datalist>
+    <label>{{ 'Available stock' if tyre else 'Opening stock' }} <input type="number" step="1" min="0" max="999999" name="qty" value="{{ tyre.qty|int if tyre else '0' }}" required></label>
+    <label>Minimum stock level <input type="number" step="1" min="0" max="999999" name="min_qty" value="{{ tyre.min_qty|int if tyre else '2' }}" required></label>
+    <label class="span-3">Notes <input name="notes" maxlength="500" value="{{ tyre.notes if tyre else '' }}" placeholder="Optional notes"></label>
+  </div>
+  <div class="form-actions">
+    <a class="btn btn-outline" href="{{ url_for('tyres_list') }}">Cancel</a>
+    <button class="btn btn-primary" type="submit">Save tyre</button>
+  </div>
+</form>
+{% endblock %}

@@ -35,6 +35,23 @@
           href="{{ url_for('services_list') }}"><span>⚙</span> Service Billing</a>
         <a class="nav-link {% if request.endpoint in ['customers_list','customer_detail'] %}active{% endif %}"
           href="{{ url_for('customers_list') }}"><span>♙</span> Customers</a>
+        <div class="nav-label">TYRE MANAGEMENT</div>
+        <a class="nav-link {% if request.endpoint == 'tyre_dashboard' %}active{% endif %}"
+          href="{{ url_for('tyre_dashboard') }}"><span>◎</span> Tyre Dashboard</a>
+        <a class="nav-link {% if request.endpoint == 'tyres_list' %}active{% endif %}"
+          href="{{ url_for('tyres_list') }}"><span>▣</span> Tyre Inventory</a>
+        <a class="nav-link {% if request.endpoint == 'tyre_form' %}active{% endif %}"
+          href="{{ url_for('tyre_form') }}"><span>＋</span> Add New Tyre</a>
+        <a class="nav-link {% if request.endpoint in ['tyre_purchase_new','tyre_purchase_edit'] %}active{% endif %}"
+          href="{{ url_for('tyre_purchase_new') }}"><span>⇧</span> Receive Tyre Stock</a>
+        <a class="nav-link {% if request.endpoint == 'tyre_purchases_list' %}active{% endif %}"
+          href="{{ url_for('tyre_purchases_list') }}"><span>▤</span> Tyre Purchase History</a>
+        <a class="nav-link {% if request.endpoint in ['tyre_sales_list','tyre_sale_new','tyre_sale_edit'] %}active{% endif %}"
+          href="{{ url_for('tyre_sales_list') }}"><span>₹</span> Tyre Sales</a>
+        <a class="nav-link {% if request.endpoint == 'tyre_stock_movements' %}active{% endif %}"
+          href="{{ url_for('tyre_stock_movements') }}"><span>↔</span> Tyre Stock Movement</a>
+        <a class="nav-link {% if request.endpoint == 'tyre_reports' %}active{% endif %}"
+          href="{{ url_for('tyre_reports') }}"><span>▥</span> Tyre Reports</a>
         <div class="nav-label">ANALYSIS</div>
         <a class="nav-link {% if request.endpoint == 'reports' %}active{% endif %}"
           href="{{ url_for('reports') }}"><span>▥</span> Reports</a>

@@ -1,0 +1,39 @@
+{% extends 'base.html' %}{% block title %}Tyre Sales{% endblock %}{% block breadcrumb %}Tyre Management › Tyre Sales{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">TYRE SALES</p>
+    <h1>Tyre Sales</h1>
+    <p class="muted">Dedicated tyre invoices and bills containing tyres.</p>
+  </div>
+  <a class="btn btn-primary" href="{{ url_for('tyre_sale_new') }}">＋ New tyre sale</a>
+</div>
+
+<div class="panel">
+  <div class="panel-heading"><div><h2>Tyre sales history</h2><p>{{ sales|length }} invoices</p></div></div>
+  {% if sales %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Payment</th><th>Total</th><th></th></tr></thead>
+      <tbody>
+        {% for s in sales %}
+        <tr>
+          <td><b>{{ s.invoice_no }}</b></td>
+          <td>{{ s.sale_date }}</td>
+          <td>{{ s.customer_name or 'Walk-in' }}<small class="cell-sub">{{ s.customer_phone or '—' }}</small></td>
+          <td>{{ s.payment_mode }}</td>
+          <td>₹{{ '%.2f'|format(s.total) }}</td>
+          <td>
+            <a class="table-action" href="{{ url_for('sales_invoice', sale_id=s.id) }}">Invoice</a>
+            <a class="table-action" href="{{ url_for('tyre_sale_edit', sale_id=s.id) }}">Edit</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state"><span>₹</span><b>No tyre sales yet</b><small>Create your first tyre sale to generate an invoice and deduct stock.</small><a class="btn btn-primary" href="{{ url_for('tyre_sale_new') }}">New tyre sale</a></div>
+  {% endif %}
+</div>
+{% endblock %}

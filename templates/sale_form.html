@@ -31,8 +31,8 @@
   </div>
   <div class="panel form-panel">
     <div class="panel-heading">
-      <div><h2>Items sold</h2><p>{{ 'All parts on this bill and parts with available stock are listed.' if bill else 'Only parts with available stock are listed.' }}</p></div>
-      <button class="btn btn-outline btn-small" type="button" data-add-row="sale">＋ Add item</button>
+      <div><h2>Items sold</h2><p>{{ 'All parts & tyres on this bill and items with available stock are listed.' if bill else 'Spare parts and tyres with available stock are listed.' }}</p></div>
+      <div class="panel-actions"><input type="search" placeholder="Filter parts &amp; tyres..." data-filter-select="#sale-rows" style="max-width:200px"><button class="btn btn-outline btn-small" type="button" data-add-row="sale">＋ Add item</button></div>
     </div>
     <div class="table-wrap">
       <table class="entry-table">
@@ -41,7 +41,7 @@
           {% if bill_items %}
           {% for item in bill_items %}
           <tr class="line-row">
-            <td><select name="part_id" class="part-select" required><option value="">Select a part</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" {% if p.id == item.part_id %}selected{% endif %}>{{ p.name }} ({{ p.part_no }})</option>{% endfor %}</select></td>
+            <td><select name="part_id" class="part-select" required><option value="">Select a part</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}" {% if p.id == item.part_id %}selected{% endif %}>[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>{% endfor %}</select></td>
             <td class="available-cell">—</td>
             <td><input name="qty" type="number" min="1" max="999999" step="1" value="{{ item.qty|int }}" required inputmode="numeric" aria-label="Quantity"></td>
             <td><input name="rate" type="number" min="0.01" max="100000000" step="0.01" value="{{ '%.2f'|format(item.rate) }}" data-edited="1" required inputmode="decimal" aria-label="Selling rate"></td>
@@ -51,7 +51,7 @@
           {% endfor %}
           {% else %}
           <tr class="line-row">
-            <td><select name="part_id" class="part-select" required><option value="">Select a part</option>{% for p in parts %}<option value="{{ p.id }}" data-stock="{{ p.qty }}" data-rate="{{ p.sale_price }}">{{ p.name }} ({{ p.part_no }})</option>{% endfor %}</select></td>
+            <td><select name="part_id" class="part-select" required><option value="">Select a part</option>{% for p in parts %}<option value="{{ p.id }}" data-stock="{{ p.qty }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}">[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>{% endfor %}</select></td>
             <td class="available-cell">—</td>
             <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity"></td>
             <td><input name="rate" type="number" min="0.01" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Selling rate"></td>
@@ -76,7 +76,7 @@
 </form>
 <template id="sale-row-template">
   <tr class="line-row">
-    <td><select name="part_id" class="part-select" required><option value="">Select a part</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}">{{ p.name }} ({{ p.part_no }})</option>{% endfor %}</select></td>
+    <td><select name="part_id" class="part-select" required><option value="">Select a part</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}">[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>{% endfor %}</select></td>
     <td class="available-cell">—</td>
     <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity"></td>
     <td><input name="rate" type="number" min="0.01" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Selling rate"></td>

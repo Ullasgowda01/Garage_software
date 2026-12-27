@@ -82,9 +82,10 @@
       if (!select || [...select.options].some((option) => option.value === String(part.id))) return;
       const option = document.createElement("option");
       option.value = String(part.id);
-      option.textContent = `${part.name} (${part.part_no})`;
+      option.textContent = `[${part.item_kind === "tyre" ? "Tyre" : "Spare Part"}] ${part.name} (${part.part_no})`;
       option.dataset.stock = "0";
       option.dataset.rate = String(part.purchase_price);
+      option.dataset.gst = String(part.gst_rate || 0);
       const createOption = [...select.options].find((item) => item.value === "__create__");
       select.insertBefore(option, createOption || null);
     };
@@ -186,6 +187,20 @@
 
   document.addEventListener("input", (event) => {
     const input = event.target;
+    if (input.matches("[data-filter-select]")) {
+      const target = document.querySelector(input.dataset.filterSelect);
+      const q = input.value.trim().toLowerCase();
+      target?.querySelectorAll(".part-select").forEach((select) => {
+        [...select.options].forEach((opt) => {
+          if (!opt.value || opt.value === "__create__" || opt.selected) {
+            opt.hidden = false;
+            return;
+          }
+          opt.hidden = Boolean(q) && !opt.textContent.toLowerCase().includes(q);
+        });
+      });
+      return;
+    }
     if (input.matches("[data-person-name], [data-label-field]")) validateNameInput(input);
     const form = input.closest("[data-line-form]");
     if (!form) return;

@@ -1,0 +1,116 @@
+{% extends 'base.html' %}
+{% block title %}{{ 'Edit Tyre Purchase ' ~ purchase.purchase_no if purchase else 'Receive Tyre Stock' }}{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('tyre_purchases_list') }}">Tyre Purchases</a> › {{ 'Edit ' ~ purchase.purchase_no if purchase else 'Receive Tyre Stock' }}{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">TYRE PURCHASE &amp; RECEIVING</p>
+    <h1>{{ 'Edit tyre purchase ' ~ purchase.purchase_no if purchase else 'Receive tyre stock' }}</h1>
+    <p class="muted">{{ 'Update supplier details, received tyre quantities or purchase rates. Stock is adjusted atomically.' if purchase else 'Select existing tyres or create a new tyre, enter quantities and save. Stock increases after saving.' }}</p>
+  </div>
+  <a class="btn btn-outline" href="{{ url_for('tyre_purchases_list') }}">← Back to tyre purchases</a>
+</div>
+
+<form method="post" class="stack-form" data-line-form{% if purchase %} data-confirm-edit="Save changes to tyre purchase {{ purchase.purchase_no }}? Stock will be recalculated."{% endif %}>
+  <div class="panel form-panel">
+    <h2>Supplier details</h2>
+    <div class="form-grid three">
+      <label>Supplier name <input name="supplier_name" required maxlength="100" data-label-field value="{{ purchase.supplier_name if purchase else '' }}" placeholder="Tyre dealer / distributor" autocomplete="organization"></label>
+      <label>Supplier mobile <input name="supplier_phone" type="tel" inputmode="numeric" maxlength="13" pattern="(?:\+91)?[6-9][0-9]{9}" title="Enter a valid 10-digit Indian mobile number, optionally prefixed with +91" value="{{ purchase.supplier_phone if purchase else '' }}" placeholder="10-digit mobile number"></label>
+      <label>Supplier invoice number <input name="supplier_invoice_no" maxlength="60" value="{{ purchase.supplier_invoice_no if purchase else '' }}" placeholder="Supplier bill reference"></label>
+      <label>Purchase date <input type="date" name="purchase_date" value="{{ purchase.purchase_date if purchase else today }}" required></label>
+      <label class="span-2">Notes <input name="notes" maxlength="500" value="{{ purchase.notes if purchase else '' }}" placeholder="Optional notes"></label>
+    </div>
+  </div>
+
+  <div class="panel form-panel">
+    <div class="panel-heading">
+      <div>
+        <h2>Tyres received</h2>
+        <p>Select existing tyres or add a new tyre without leaving this page.</p>
+      </div>
+      <div class="panel-actions">
+        <a class="btn btn-outline btn-small" href="{{ url_for('tyre_form') }}">＋ New tyre in master</a>
+        <button class="btn btn-outline btn-small" type="button" data-add-row="purchase">＋ Add tyre row</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="entry-table">
+        <thead>
+          <tr>
+            <th style="min-width:260px">Tyre</th>
+            <th>Available</th>
+            <th>Qty received</th>
+            <th>Purchase rate (₹)</th>
+            <th>Amount</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="purchase-rows">
+          {% if purchase_items %}
+          {% for item in purchase_items %}
+          <tr class="line-row">
+            <td><select name="part_id" class="part-select" required>
+              <option value="">Select a tyre</option>
+              {% for p in parts %}
+              <option value="{{ p.id }}" data-stock="{{ p.qty }}" data-rate="{{ p.purchase_price }}" data-gst="{{ p.gst_rate or 0 }}" {% if p.id == item.part_id %}selected{% endif %}>[Tyre] {{ p.brand or p.name }} {{ p.model or '' }} {{ p.tyre_size or '' }} ({{ p.part_no }})</option>
+              {% endfor %}
+            </select></td>
+            <td class="available-cell">—</td>
+            <td><input name="qty" type="number" min="1" max="999999" step="1" value="{{ item.qty|int }}" required inputmode="numeric" aria-label="Quantity received"></td>
+            <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(item.rate) }}" data-edited="1" required inputmode="decimal" aria-label="Purchase rate"></td>
+            <td class="line-total">₹{{ '%.2f'|format(item.amount) }}</td>
+            <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
+          </tr>
+          {% endfor %}
+          {% else %}
+          <tr class="line-row">
+            <td><select name="part_id" class="part-select" required>
+              <option value="">Select a tyre</option>
+              {% for p in parts %}
+              <option value="{{ p.id }}" data-stock="{{ p.qty }}" data-rate="{{ p.purchase_price }}" data-gst="{{ p.gst_rate or 0 }}">[Tyre] {{ p.brand or p.name }} {{ p.model or '' }} {{ p.tyre_size or '' }} ({{ p.part_no }})</option>
+              {% endfor %}
+            </select></td>
+            <td class="available-cell">—</td>
+            <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity received"></td>
+            <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Purchase rate"></td>
+            <td class="line-total">₹0.00</td>
+            <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
+          </tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+    <div class="totals-row"><span>Purchase total</span><strong id="grand-total">₹0.00</strong></div>
+  </div>
+
+  <div class="form-actions">
+    <a class="btn btn-outline" href="{{ url_for('tyre_purchases_list') }}">Cancel</a>
+    <button class="btn btn-primary" type="submit">{{ 'Save tyre purchase changes' if purchase else 'Save purchase & increase tyre stock' }}</button>
+  </div>
+</form>
+
+{% if purchase %}
+<section class="backup-panel">
+  {% set doc_no = purchase.purchase_no %}
+  {% set is_purchase = True %}
+  {% include '_revision_history.html' %}
+</section>
+{% endif %}
+
+<template id="purchase-row-template">
+  <tr class="line-row">
+    <td><select name="part_id" class="part-select" required>
+      <option value="">Select a tyre</option>
+      {% for p in parts %}
+      <option value="{{ p.id }}" data-stock="{{ p.qty }}" data-rate="{{ p.purchase_price }}" data-gst="{{ p.gst_rate or 0 }}">[Tyre] {{ p.brand or p.name }} {{ p.model or '' }} {{ p.tyre_size or '' }} ({{ p.part_no }})</option>
+      {% endfor %}
+    </select></td>
+    <td class="available-cell">—</td>
+    <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity received"></td>
+    <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Purchase rate"></td>
+    <td class="line-total">₹0.00</td>
+    <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
+  </tr>
+</template>
+{% endblock %}

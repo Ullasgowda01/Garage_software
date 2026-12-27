@@ -1,0 +1,36 @@
+{% extends 'base.html' %}{% block title %}Tyre Purchase History{% endblock %}{% block breadcrumb %}Tyre Management › Purchase History{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">TYRE PURCHASES</p>
+    <h1>Tyre Purchase History</h1>
+    <p class="muted">All supplier receipts for tyres. Edit any entry to reconcile stock atomically.</p>
+  </div>
+  <a class="btn btn-primary" href="{{ url_for('tyre_purchase_new') }}">⇧ Receive tyre stock</a>
+</div>
+
+<div class="panel">
+  <div class="panel-heading"><div><h2>Tyre purchase records</h2><p>{{ purchases|length }} entries</p></div></div>
+  {% if purchases %}
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Purchase #</th><th>Date</th><th>Supplier</th><th>Supplier Invoice</th><th>Total</th><th></th></tr></thead>
+      <tbody>
+        {% for p in purchases %}
+        <tr>
+          <td><b>{{ p.purchase_no }}</b></td>
+          <td>{{ p.purchase_date }}</td>
+          <td>{{ p.supplier_name }}<small class="cell-sub">{{ p.supplier_phone or '—' }}</small></td>
+          <td>{{ p.supplier_invoice_no or '—' }}</td>
+          <td>₹{{ '%.2f'|format(p.subtotal) }}</td>
+          <td><a class="table-action" href="{{ url_for('tyre_purchase_edit', purchase_id=p.id) }}">Edit</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state"><span>⇧</span><b>No tyre purchases yet</b><small>Record your first tyre stock receipt.</small><a class="btn btn-primary" href="{{ url_for('tyre_purchase_new') }}">Receive tyre stock</a></div>
+  {% endif %}
+</div>
+{% endblock %}

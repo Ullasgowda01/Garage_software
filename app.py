@@ -74,11 +74,31 @@ CREATE TABLE IF NOT EXISTS parts (
     sale_price REAL NOT NULL DEFAULT 0,
     qty REAL NOT NULL DEFAULT 0,
     min_qty REAL NOT NULL DEFAULT 0,
+    item_kind TEXT NOT NULL DEFAULT 'spare_part',
+    gst_rate REAL NOT NULL DEFAULT 0,
+    hsn_code TEXT NOT NULL DEFAULT '',
+    tax_classification TEXT NOT NULL DEFAULT 'Taxable',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_parts_name ON parts(name);
 CREATE INDEX IF NOT EXISTS idx_parts_part_no ON parts(part_no);
+CREATE TABLE IF NOT EXISTS tyre_profiles (
+    part_id INTEGER PRIMARY KEY REFERENCES parts(id) ON DELETE CASCADE,
+    manufacturer TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    tyre_size TEXT NOT NULL DEFAULT '',
+    width TEXT NOT NULL DEFAULT '',
+    aspect_ratio TEXT NOT NULL DEFAULT '',
+    rim_diameter TEXT NOT NULL DEFAULT '',
+    vehicle_category TEXT NOT NULL DEFAULT '',
+    tube_type TEXT NOT NULL DEFAULT 'Tubeless',
+    position TEXT NOT NULL DEFAULT 'Both',
+    supplier_name TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_tyre_size ON tyre_profiles(tyre_size);
+CREATE INDEX IF NOT EXISTS idx_tyre_model ON tyre_profiles(model);
 CREATE TABLE IF NOT EXISTS customers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -97,6 +117,7 @@ CREATE TABLE IF NOT EXISTS purchases (
     supplier_phone TEXT NOT NULL DEFAULT '',
     supplier_invoice_no TEXT NOT NULL DEFAULT '',
     subtotal REAL NOT NULL DEFAULT 0,
+    purchase_channel TEXT NOT NULL DEFAULT 'general',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
@@ -108,7 +129,10 @@ CREATE TABLE IF NOT EXISTS purchase_items (
     part_name_snapshot TEXT NOT NULL,
     qty REAL NOT NULL,
     rate REAL NOT NULL,
-    amount REAL NOT NULL
+    amount REAL NOT NULL,
+    gst_rate REAL NOT NULL DEFAULT 0,
+    hsn_code TEXT NOT NULL DEFAULT '',
+    tax_classification TEXT NOT NULL DEFAULT 'Taxable'
 );
 CREATE TABLE IF NOT EXISTS sales (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -123,6 +147,7 @@ CREATE TABLE IF NOT EXISTS sales (
     advance REAL NOT NULL DEFAULT 0,
     total REAL NOT NULL DEFAULT 0,
     payment_mode TEXT NOT NULL DEFAULT 'Cash',
+    sale_channel TEXT NOT NULL DEFAULT 'general',
     notes TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
@@ -134,7 +159,10 @@ CREATE TABLE IF NOT EXISTS sale_items (
     part_name_snapshot TEXT NOT NULL,
     qty REAL NOT NULL,
     rate REAL NOT NULL,
-    amount REAL NOT NULL
+    amount REAL NOT NULL,
+    gst_rate REAL NOT NULL DEFAULT 0,
+    hsn_code TEXT NOT NULL DEFAULT '',
+    tax_classification TEXT NOT NULL DEFAULT 'Taxable'
 );
 CREATE TABLE IF NOT EXISTS services (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,7 +192,10 @@ CREATE TABLE IF NOT EXISTS service_items (
     item_name TEXT NOT NULL,
     qty REAL NOT NULL DEFAULT 1,
     rate REAL NOT NULL DEFAULT 0,
-    amount REAL NOT NULL DEFAULT 0
+    amount REAL NOT NULL DEFAULT 0,
+    gst_rate REAL NOT NULL DEFAULT 0,
+    hsn_code TEXT NOT NULL DEFAULT '',
+    tax_classification TEXT NOT NULL DEFAULT 'Taxable'
 );
 CREATE TABLE IF NOT EXISTS stock_movements (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -367,6 +398,69 @@ def csv_safe(value: Any) -> Any:
     return value
 
 
+ALLOWED_TAX_CLASSIFICATIONS = ("Taxable", "Exempt", "Non-Taxable")
+ALLOWED_TUBE_TYPES = ("Tubeless", "Tube", "Tube / Tubeless")
+ALLOWED_TYRE_POSITIONS = ("Front", "Rear", "Both")
+
+
+def validate_tax_classification(value: Any) -> str:
+    text = str(value or "Taxable").strip() or "Taxable"
+    if text not in ALLOWED_TAX_CLASSIFICATIONS:
+        raise ValueError("Select a valid tax classification (Taxable, Exempt, or Non-Taxable).")
+    return text
+
+
+def validate_gst_rate(value: Any, tax_classification: str = "Taxable") -> float:
+    raw_text = str(value if value is not None else "").strip()
+    if tax_classification in ("Exempt", "Non-Taxable"):
+        if not raw_text:
+            return 0.0
+    if not raw_text:
+        return 0.0
+    try:
+        rate = float(raw_text)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("GST percentage must be a valid number between 0 and 100.")
+    if not math.isfinite(rate) or rate < 0 or rate > 100:
+        raise ValueError("GST percentage must be between 0% and 100%.")
+    if round(rate, 2) != rate and abs(rate - round(rate, 2)) > 1e-8:
+        raise ValueError("GST percentage can have at most 2 decimal places.")
+    if tax_classification in ("Exempt", "Non-Taxable") and rate != 0:
+        raise ValueError(f"{tax_classification} items must have a 0% GST rate.")
+    return round(rate, 2)
+
+
+def validate_hsn_code(value: Any) -> str:
+    text = re.sub(r"\s+", "", str(value or "").strip().upper())
+    if not text:
+        return ""
+    if not re.fullmatch(r"[A-Z0-9]{2,12}", text):
+        raise ValueError("HSN code must be 2–12 letters or digits.")
+    return text
+
+
+def get_configured_gst_rates() -> list[float]:
+    raw = get_setting("gst_rates_list", "0, 5, 12, 18, 28")
+    rates: set[float] = set()
+    for token in re.split(r"[,;\s]+", raw):
+        token = token.strip().rstrip("%")
+        if not token:
+            continue
+        try:
+            val = round(float(token), 2)
+            if 0 <= val <= 100:
+                rates.add(val)
+        except ValueError:
+            continue
+    if not rates:
+        rates = {0.0, 5.0, 12.0, 18.0, 28.0}
+    return sorted(rates)
+
+
+def format_item_type_label(item_kind: Any) -> str:
+    return "Tyre" if str(item_kind or "") == "tyre" else "Spare Part"
+
+
 def validate_part_number(value: str) -> str:
     value = str(value or "").strip().upper()
     if not re.fullmatch(r"[A-Z0-9][A-Z0-9._/-]{1,31}", value):
@@ -395,6 +489,29 @@ def init_db() -> None:
             cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
             if "updated_at" not in cols:
                 conn.execute(f"ALTER TABLE {tbl} ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''")
+        part_cols = {row["name"] for row in conn.execute("PRAGMA table_info(parts)").fetchall()}
+        if "item_kind" not in part_cols:
+            conn.execute("ALTER TABLE parts ADD COLUMN item_kind TEXT NOT NULL DEFAULT 'spare_part'")
+        if "gst_rate" not in part_cols:
+            conn.execute("ALTER TABLE parts ADD COLUMN gst_rate REAL NOT NULL DEFAULT 0")
+        if "hsn_code" not in part_cols:
+            conn.execute("ALTER TABLE parts ADD COLUMN hsn_code TEXT NOT NULL DEFAULT ''")
+        if "tax_classification" not in part_cols:
+            conn.execute("ALTER TABLE parts ADD COLUMN tax_classification TEXT NOT NULL DEFAULT 'Taxable'")
+        pur_cols = {row["name"] for row in conn.execute("PRAGMA table_info(purchases)").fetchall()}
+        if "purchase_channel" not in pur_cols:
+            conn.execute("ALTER TABLE purchases ADD COLUMN purchase_channel TEXT NOT NULL DEFAULT 'general'")
+        sale_cols = {row["name"] for row in conn.execute("PRAGMA table_info(sales)").fetchall()}
+        if "sale_channel" not in sale_cols:
+            conn.execute("ALTER TABLE sales ADD COLUMN sale_channel TEXT NOT NULL DEFAULT 'general'")
+        for item_tbl in ("purchase_items", "sale_items", "service_items"):
+            i_cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({item_tbl})").fetchall()}
+            if "gst_rate" not in i_cols:
+                conn.execute(f"ALTER TABLE {item_tbl} ADD COLUMN gst_rate REAL NOT NULL DEFAULT 0")
+            if "hsn_code" not in i_cols:
+                conn.execute(f"ALTER TABLE {item_tbl} ADD COLUMN hsn_code TEXT NOT NULL DEFAULT ''")
+            if "tax_classification" not in i_cols:
+                conn.execute(f"ALTER TABLE {item_tbl} ADD COLUMN tax_classification TEXT NOT NULL DEFAULT 'Taxable'")
         cust_cols = {row["name"] for row in conn.execute("PRAGMA table_info(customers)").fetchall()}
         if "whatsapp_consent" not in cust_cols:
             conn.execute("ALTER TABLE customers ADD COLUMN whatsapp_consent INTEGER NOT NULL DEFAULT 0")
@@ -440,6 +557,7 @@ def init_db() -> None:
             "upi_payee_name": "",
             "upi_business_display_name": "",
             "upi_static_qr_filename": "",
+            "gst_rates_list": "0, 5, 12, 18, 28",
             "setup_completed": "1" if has_existing_data else "0",
             "owner_pin_hash": "",
             "owner_recovery_hash": "",
@@ -549,6 +667,8 @@ def inject_shop_details():
         "app_version": APP_VERSION,
         "owner_has_pin": bool(get_setting("owner_pin_hash", "")),
         "owner_unlocked": bool(session.get("owner_unlocked")),
+        "gst_rates": get_configured_gst_rates(),
+        "tax_classifications": ALLOWED_TAX_CLASSIFICATIONS,
     }
 
 
@@ -1003,11 +1123,11 @@ def dashboard():
 def parts_list():
     q = request.args.get("q", "").strip()
     low_only = request.args.get("low", "") == "1"
-    sql = "SELECT * FROM parts WHERE 1=1"
+    sql = "SELECT * FROM parts WHERE item_kind='spare_part'"
     params: list[Any] = []
     if q:
-        sql += " AND (part_no LIKE ? OR name LIKE ? OR brand LIKE ? OR category LIKE ?)"
-        params.extend([f"%{q}%"] * 4)
+        sql += " AND (part_no LIKE ? OR name LIKE ? OR brand LIKE ? OR category LIKE ? OR hsn_code LIKE ?)"
+        params.extend([f"%{q}%"] * 5)
     if low_only:
         sql += " AND qty<=min_qty"
     sql += " ORDER BY name COLLATE NOCASE"
@@ -1020,7 +1140,9 @@ def parts_list():
 @app.route("/parts/<int:part_id>/edit", methods=["GET", "POST"])
 def part_form(part_id: int | None = None):
     part = get_part(part_id) if part_id else None
-    if part_id and not part:
+    if part_id and (not part or part["item_kind"] == "tyre"):
+        if part and part["item_kind"] == "tyre":
+            return redirect(url_for("tyre_form", tyre_id=part_id))
         abort(404)
     if request.method == "POST":
         try:
@@ -1033,6 +1155,9 @@ def part_form(part_id: int | None = None):
                 raise ValueError("Choose a valid stock unit.")
             purchase_price = amount_value(request.form.get("purchase_price"), "Purchase price")
             sale_price = amount_value(request.form.get("sale_price"), "Selling price")
+            tax_classification = validate_tax_classification(request.form.get("tax_classification", "Taxable"))
+            gst_rate = validate_gst_rate(request.form.get("gst_rate", "0"), tax_classification)
+            hsn_code = validate_hsn_code(request.form.get("hsn_code", ""))
             qty, min_qty = qty_value(request.form.get("qty")), qty_value(request.form.get("min_qty"))
             if qty < 0 or min_qty < 0:
                 raise ValueError("Stock and minimum stock must be whole numbers between 0 and 999999.")
@@ -1044,16 +1169,16 @@ def part_form(part_id: int | None = None):
                 if part:
                     before = float(part["qty"])
                     conn.execute(
-                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,updated_at=? WHERE id=?",
-                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, now_text(), part_id),
+                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,gst_rate=?,hsn_code=?,tax_classification=?,updated_at=? WHERE id=?",
+                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, gst_rate, hsn_code, tax_classification, now_text(), part_id),
                     )
                     change = round(qty - before, 3)
                     if change:
                         record_stock_movement(conn, part_id, "ADJUSTMENT", "MANUAL", change, before, qty, "Manual stock correction")
                 else:
                     cur = conn.execute(
-                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, now_text(), now_text()),
+                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, "spare_part", gst_rate, hsn_code, tax_classification, now_text(), now_text()),
                     )
                     new_id = int(cur.lastrowid)
                     if qty:
@@ -1079,21 +1204,440 @@ def quick_create_part():
             raise ValueError("Choose a valid stock unit.")
         purchase_price = amount_value(data.get("purchase_price"), "Purchase price")
         sale_price = amount_value(data.get("sale_price"), "Selling price")
+        tax_classification = validate_tax_classification(data.get("tax_classification", "Taxable"))
+        gst_rate = validate_gst_rate(data.get("gst_rate", "0"), tax_classification)
+        hsn_code = validate_hsn_code(data.get("hsn_code", ""))
         with db_conn() as conn:
             cur = conn.execute(
-                "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (part_no, name, brand, category, unit, purchase_price, sale_price, 0, 2, now_text(), now_text()),
+                "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (part_no, name, brand, category, unit, purchase_price, sale_price, 0, 2, "spare_part", gst_rate, hsn_code, tax_classification, now_text(), now_text()),
             )
             part_id = int(cur.lastrowid)
         return jsonify({
             "id": part_id, "part_no": part_no, "name": name, "brand": brand,
             "category": category, "unit": unit, "qty": 0,
+            "item_kind": "spare_part",
             "purchase_price": purchase_price, "sale_price": sale_price,
+            "gst_rate": gst_rate, "hsn_code": hsn_code, "tax_classification": tax_classification,
         }), 201
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except sqlite3.IntegrityError:
         return jsonify({"error": "That part number already exists. Search for it in the list or use a different part number."}), 409
+
+
+# ── Tyre Management Module ────────────────────────────────────────────────────
+
+def _fetch_tyre(conn: sqlite3.Connection, tyre_id: int):
+    return conn.execute(
+        "SELECT p.*, tp.manufacturer, tp.model, tp.tyre_size, tp.width, tp.aspect_ratio, "
+        "tp.rim_diameter, tp.vehicle_category, tp.tube_type, tp.position, tp.supplier_name, tp.notes "
+        "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+        "WHERE p.id=? AND p.item_kind='tyre'",
+        (tyre_id,),
+    ).fetchone()
+
+
+def _validate_tyre_payload(data: Any, conn: sqlite3.Connection, tyre_id: int | None = None, require_qty: bool = True) -> dict[str, Any]:
+    part_no = validate_part_number(data.get("part_no", ""))
+    brand = validate_label(data.get("brand", ""), "Brand", max_length=50)
+    manufacturer = validate_label(data.get("manufacturer", ""), "Manufacturer", max_length=60)
+    model = str(data.get("model", "") or "").strip()[:60]
+    tyre_size = str(data.get("tyre_size", "") or "").strip().upper()[:40]
+    width = str(data.get("width", "") or "").strip()[:20]
+    aspect_ratio = str(data.get("aspect_ratio", "") or "").strip()[:20]
+    rim_diameter = str(data.get("rim_diameter", "") or "").strip()[:20]
+    vehicle_category = str(data.get("vehicle_category", "") or "").strip()[:40]
+    tube_type = str(data.get("tube_type", "Tubeless") or "Tubeless").strip()
+    if tube_type not in ALLOWED_TUBE_TYPES:
+        raise ValueError("Select a valid tube type (Tubeless, Tube, or Tube / Tubeless).")
+    position = str(data.get("position", "Both") or "Both").strip()
+    if position not in ALLOWED_TYRE_POSITIONS:
+        raise ValueError("Select a valid position (Front, Rear, or Both).")
+    if not any([brand, manufacturer, model, tyre_size]):
+        raise ValueError("Enter at least a Brand, Model, Manufacturer, or Tyre Size.")
+    composed_name = " ".join(x for x in [brand, model, tyre_size] if x).strip() or manufacturer or part_no
+    composed_name = composed_name[:80]
+    category = vehicle_category or "Tyre"
+
+    purchase_price = amount_value(data.get("purchase_price"), "Purchase price")
+    sale_price = amount_value(data.get("sale_price"), "Selling price")
+    tax_classification = validate_tax_classification(data.get("tax_classification", "Taxable"))
+    gst_rate = validate_gst_rate(data.get("gst_rate", "0"), tax_classification)
+    hsn_code = validate_hsn_code(data.get("hsn_code", ""))
+    supplier_name = str(data.get("supplier_name", "") or "").strip()[:100]
+    notes = str(data.get("notes", "") or "").strip()[:500]
+    qty = qty_value(data.get("qty", "0")) if require_qty else 0
+    min_qty = qty_value(data.get("min_qty", "2"))
+    if qty < 0 or min_qty < 0:
+        raise ValueError("Stock and minimum stock must be whole numbers between 0 and 999999.")
+
+    # Duplicate tyre prevention: block identical product code or identical brand+model+size+tube_type
+    existing_code = conn.execute(
+        "SELECT id FROM parts WHERE UPPER(part_no)=UPPER(?) AND (? IS NULL OR id!=?)",
+        (part_no, tyre_id, tyre_id),
+    ).fetchone()
+    if existing_code:
+        raise ValueError("That tyre product code already exists. Use a unique code or edit the existing tyre.")
+    if brand and model and tyre_size:
+        dup = conn.execute(
+            "SELECT p.part_no FROM parts p JOIN tyre_profiles tp ON tp.part_id=p.id "
+            "WHERE p.item_kind='tyre' AND LOWER(p.brand)=LOWER(?) AND LOWER(tp.model)=LOWER(?) "
+            "AND LOWER(tp.tyre_size)=LOWER(?) AND LOWER(tp.tube_type)=LOWER(?) AND (? IS NULL OR p.id!=?)",
+            (brand, model, tyre_size, tube_type, tyre_id, tyre_id),
+        ).fetchone()
+        if dup:
+            raise ValueError(
+                f"A tyre with this brand, model, size, and tube type already exists (Code: {dup['part_no']}). Edit the existing tyre instead."
+            )
+
+    return {
+        "part_no": part_no,
+        "name": composed_name,
+        "brand": brand,
+        "category": category,
+        "unit": "pcs",
+        "purchase_price": purchase_price,
+        "sale_price": sale_price,
+        "qty": qty,
+        "min_qty": min_qty,
+        "gst_rate": gst_rate,
+        "hsn_code": hsn_code,
+        "tax_classification": tax_classification,
+        "manufacturer": manufacturer,
+        "model": model,
+        "tyre_size": tyre_size,
+        "width": width,
+        "aspect_ratio": aspect_ratio,
+        "rim_diameter": rim_diameter,
+        "vehicle_category": vehicle_category,
+        "tube_type": tube_type,
+        "position": position,
+        "supplier_name": supplier_name,
+        "notes": notes,
+    }
+
+
+@app.get("/tyres/dashboard")
+def tyre_dashboard():
+    today_str = date.today().isoformat()
+    with db_conn() as conn:
+        stats = conn.execute(
+            "SELECT COUNT(*) AS total_skus, COALESCE(SUM(qty),0) AS total_units, "
+            "COALESCE(SUM(qty*purchase_price),0) AS stock_value, "
+            "COALESCE(SUM(CASE WHEN qty<=min_qty THEN 1 ELSE 0 END),0) AS low_stock "
+            "FROM parts WHERE item_kind='tyre'"
+        ).fetchone()
+        today_tyre_sales = conn.execute(
+            "SELECT COALESCE(SUM(si.amount),0) FROM sale_items si "
+            "JOIN sales s ON s.id=si.sale_id JOIN parts p ON p.id=si.part_id "
+            "WHERE p.item_kind='tyre' AND s.sale_date=?",
+            (today_str,),
+        ).fetchone()[0]
+        today_tyre_purchases = conn.execute(
+            "SELECT COALESCE(SUM(pi.amount),0) FROM purchase_items pi "
+            "JOIN purchases pu ON pu.id=pi.purchase_id JOIN parts p ON p.id=pi.part_id "
+            "WHERE p.item_kind='tyre' AND pu.purchase_date=?",
+            (today_str,),
+        ).fetchone()[0]
+        low_tyres = conn.execute(
+            "SELECT p.*, tp.model, tp.tyre_size, tp.tube_type FROM parts p "
+            "LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+            "WHERE p.item_kind='tyre' AND p.qty<=p.min_qty ORDER BY p.qty ASC, p.name LIMIT 10"
+        ).fetchall()
+        recent_sales = conn.execute(
+            "SELECT DISTINCT s.* FROM sales s "
+            "LEFT JOIN sale_items si ON si.sale_id=s.id "
+            "LEFT JOIN parts p ON p.id=si.part_id "
+            "WHERE s.sale_channel='tyre' OR p.item_kind='tyre' "
+            "ORDER BY s.sale_date DESC, s.id DESC LIMIT 8"
+        ).fetchall()
+        recent_purchases = conn.execute(
+            "SELECT DISTINCT pu.* FROM purchases pu "
+            "LEFT JOIN purchase_items pi ON pi.purchase_id=pu.id "
+            "LEFT JOIN parts p ON p.id=pi.part_id "
+            "WHERE pu.purchase_channel='tyre' OR p.item_kind='tyre' "
+            "ORDER BY pu.purchase_date DESC, pu.id DESC LIMIT 8"
+        ).fetchall()
+    return render_template(
+        "tyre_dashboard.html",
+        stats=stats,
+        today_tyre_sales=today_tyre_sales,
+        today_tyre_purchases=today_tyre_purchases,
+        low_tyres=low_tyres,
+        recent_sales=recent_sales,
+        recent_purchases=recent_purchases,
+    )
+
+
+@app.get("/tyres")
+def tyres_list():
+    q = request.args.get("q", "").strip()
+    low_only = request.args.get("low", "") == "1"
+    sql = (
+        "SELECT p.*, tp.manufacturer, tp.model, tp.tyre_size, tp.width, tp.aspect_ratio, "
+        "tp.rim_diameter, tp.vehicle_category, tp.tube_type, tp.position, tp.supplier_name "
+        "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+        "WHERE p.item_kind='tyre'"
+    )
+    params: list[Any] = []
+    if q:
+        sql += (
+            " AND (p.part_no LIKE ? OR p.name LIKE ? OR p.brand LIKE ? OR p.hsn_code LIKE ? "
+            "OR tp.manufacturer LIKE ? OR tp.model LIKE ? OR tp.tyre_size LIKE ? OR tp.vehicle_category LIKE ?)"
+        )
+        params.extend([f"%{q}%"] * 8)
+    if low_only:
+        sql += " AND p.qty<=p.min_qty"
+    sql += " ORDER BY p.brand COLLATE NOCASE, p.name COLLATE NOCASE"
+    with db_conn() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return render_template("tyres.html", tyres=rows, q=q, low_only=low_only)
+
+
+@app.route("/tyres/new", methods=["GET", "POST"])
+@app.route("/tyres/<int:tyre_id>/edit", methods=["GET", "POST"])
+def tyre_form(tyre_id: int | None = None):
+    with db_conn() as conn:
+        tyre = _fetch_tyre(conn, tyre_id) if tyre_id else None
+    if tyre_id and not tyre:
+        abort(404)
+    if request.method == "POST":
+        try:
+            with db_conn() as conn:
+                cleaned = _validate_tyre_payload(request.form, conn, tyre_id=tyre_id, require_qty=True)
+                if tyre:
+                    before = float(tyre["qty"])
+                    conn.execute(
+                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,gst_rate=?,hsn_code=?,tax_classification=?,updated_at=? WHERE id=?",
+                        (
+                            cleaned["part_no"], cleaned["name"], cleaned["brand"], cleaned["category"],
+                            cleaned["unit"], cleaned["purchase_price"], cleaned["sale_price"],
+                            cleaned["qty"], cleaned["min_qty"], cleaned["gst_rate"],
+                            cleaned["hsn_code"], cleaned["tax_classification"], now_text(), tyre_id,
+                        ),
+                    )
+                    conn.execute(
+                        "INSERT INTO tyre_profiles(part_id,manufacturer,model,tyre_size,width,aspect_ratio,rim_diameter,vehicle_category,tube_type,position,supplier_name,notes) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                        "ON CONFLICT(part_id) DO UPDATE SET manufacturer=excluded.manufacturer,model=excluded.model,"
+                        "tyre_size=excluded.tyre_size,width=excluded.width,aspect_ratio=excluded.aspect_ratio,"
+                        "rim_diameter=excluded.rim_diameter,vehicle_category=excluded.vehicle_category,"
+                        "tube_type=excluded.tube_type,position=excluded.position,supplier_name=excluded.supplier_name,notes=excluded.notes",
+                        (
+                            tyre_id, cleaned["manufacturer"], cleaned["model"], cleaned["tyre_size"],
+                            cleaned["width"], cleaned["aspect_ratio"], cleaned["rim_diameter"],
+                            cleaned["vehicle_category"], cleaned["tube_type"], cleaned["position"],
+                            cleaned["supplier_name"], cleaned["notes"],
+                        ),
+                    )
+                    change = round(cleaned["qty"] - before, 3)
+                    if change:
+                        record_stock_movement(conn, tyre_id, "ADJUSTMENT", "MANUAL", change, before, cleaned["qty"], "Manual tyre stock correction")
+                else:
+                    cur = conn.execute(
+                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            cleaned["part_no"], cleaned["name"], cleaned["brand"], cleaned["category"],
+                            cleaned["unit"], cleaned["purchase_price"], cleaned["sale_price"],
+                            cleaned["qty"], cleaned["min_qty"], "tyre", cleaned["gst_rate"],
+                            cleaned["hsn_code"], cleaned["tax_classification"], now_text(), now_text(),
+                        ),
+                    )
+                    new_id = int(cur.lastrowid)
+                    conn.execute(
+                        "INSERT INTO tyre_profiles(part_id,manufacturer,model,tyre_size,width,aspect_ratio,rim_diameter,vehicle_category,tube_type,position,supplier_name,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            new_id, cleaned["manufacturer"], cleaned["model"], cleaned["tyre_size"],
+                            cleaned["width"], cleaned["aspect_ratio"], cleaned["rim_diameter"],
+                            cleaned["vehicle_category"], cleaned["tube_type"], cleaned["position"],
+                            cleaned["supplier_name"], cleaned["notes"],
+                        ),
+                    )
+                    if cleaned["qty"]:
+                        record_stock_movement(conn, new_id, "OPENING", "OPENING", cleaned["qty"], 0, cleaned["qty"], "Tyre opening stock")
+            flash("Tyre saved successfully.", "success")
+            return redirect(url_for("tyres_list"))
+        except (ValueError, sqlite3.IntegrityError) as exc:
+            flash(str(exc), "error")
+    return render_template("tyre_form.html", tyre=tyre)
+
+
+@app.post("/api/tyres/quick-create")
+def quick_create_tyre():
+    data = request.get_json(silent=True) or request.form
+    try:
+        with db_conn() as conn:
+            cleaned = _validate_tyre_payload(data, conn, tyre_id=None, require_qty=False)
+            cur = conn.execute(
+                "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    cleaned["part_no"], cleaned["name"], cleaned["brand"], cleaned["category"],
+                    cleaned["unit"], cleaned["purchase_price"], cleaned["sale_price"],
+                    0, cleaned["min_qty"], "tyre", cleaned["gst_rate"],
+                    cleaned["hsn_code"], cleaned["tax_classification"], now_text(), now_text(),
+                ),
+            )
+            tyre_id = int(cur.lastrowid)
+            conn.execute(
+                "INSERT INTO tyre_profiles(part_id,manufacturer,model,tyre_size,width,aspect_ratio,rim_diameter,vehicle_category,tube_type,position,supplier_name,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    tyre_id, cleaned["manufacturer"], cleaned["model"], cleaned["tyre_size"],
+                    cleaned["width"], cleaned["aspect_ratio"], cleaned["rim_diameter"],
+                    cleaned["vehicle_category"], cleaned["tube_type"], cleaned["position"],
+                    cleaned["supplier_name"], cleaned["notes"],
+                ),
+            )
+        return jsonify({
+            "id": tyre_id,
+            "part_no": cleaned["part_no"],
+            "name": cleaned["name"],
+            "brand": cleaned["brand"],
+            "tyre_size": cleaned["tyre_size"],
+            "tube_type": cleaned["tube_type"],
+            "qty": 0,
+            "item_kind": "tyre",
+            "purchase_price": cleaned["purchase_price"],
+            "sale_price": cleaned["sale_price"],
+            "gst_rate": cleaned["gst_rate"],
+        }), 201
+    except (ValueError, sqlite3.IntegrityError) as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+@app.get("/tyres/purchases")
+def tyre_purchases_list():
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT pu.* FROM purchases pu "
+            "LEFT JOIN purchase_items pi ON pi.purchase_id=pu.id "
+            "LEFT JOIN parts p ON p.id=pi.part_id "
+            "WHERE pu.purchase_channel='tyre' OR p.item_kind='tyre' "
+            "ORDER BY pu.purchase_date DESC, pu.id DESC LIMIT 100"
+        ).fetchall()
+    return render_template("tyre_purchases.html", purchases=rows)
+
+
+@app.get("/tyres/sales")
+def tyre_sales_list():
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT s.* FROM sales s "
+            "LEFT JOIN sale_items si ON si.sale_id=s.id "
+            "LEFT JOIN parts p ON p.id=si.part_id "
+            "WHERE s.sale_channel='tyre' OR p.item_kind='tyre' "
+            "ORDER BY s.sale_date DESC, s.id DESC LIMIT 100"
+        ).fetchall()
+    return render_template("tyre_sales.html", sales=rows)
+
+
+@app.get("/tyres/movements")
+def tyre_stock_movements():
+    q = request.args.get("q", "").strip()
+    with db_conn() as conn:
+        sql = (
+            "SELECT m.*, p.part_no, p.name, p.unit, tp.tyre_size "
+            "FROM stock_movements m JOIN parts p ON p.id=m.part_id "
+            "LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+            "WHERE p.item_kind='tyre'"
+        )
+        params: list[Any] = []
+        if q:
+            sql += " AND (p.part_no LIKE ? OR p.name LIKE ? OR m.reference_no LIKE ? OR tp.tyre_size LIKE ?)"
+            params.extend([f"%{q}%"] * 4)
+        sql += " ORDER BY m.id DESC LIMIT 300"
+        rows = conn.execute(sql, params).fetchall()
+    return render_template("tyre_movements.html", movements=rows, q=q)
+
+
+@app.get("/tyres/reports")
+def tyre_reports():
+    default_start = date.today().replace(day=1).isoformat()
+    default_end = date.today().isoformat()
+    try:
+        start = validate_iso_date(request.args.get("from", default_start), "From date")
+        end = validate_iso_date(request.args.get("to", default_end), "To date")
+        if start > end:
+            raise ValueError("From date cannot be later than To date.")
+    except ValueError as exc:
+        flash(str(exc), "error")
+        start, end = default_start, default_end
+    with db_conn() as conn:
+        sales_total = conn.execute(
+            "SELECT COALESCE(SUM(si.amount),0) FROM sale_items si "
+            "JOIN sales s ON s.id=si.sale_id JOIN parts p ON p.id=si.part_id "
+            "WHERE p.item_kind='tyre' AND s.sale_date BETWEEN ? AND ?",
+            (start, end),
+        ).fetchone()[0]
+        service_tyre_total = conn.execute(
+            "SELECT COALESCE(SUM(si.amount),0) FROM service_items si "
+            "JOIN services sv ON sv.id=si.service_id JOIN parts p ON p.id=si.part_id "
+            "WHERE p.item_kind='tyre' AND si.item_type='part' AND sv.service_date BETWEEN ? AND ?",
+            (start, end),
+        ).fetchone()[0]
+        purchase_total = conn.execute(
+            "SELECT COALESCE(SUM(pi.amount),0) FROM purchase_items pi "
+            "JOIN purchases pu ON pu.id=pi.purchase_id JOIN parts p ON p.id=pi.part_id "
+            "WHERE p.item_kind='tyre' AND pu.purchase_date BETWEEN ? AND ?",
+            (start, end),
+        ).fetchone()[0]
+        sales_rows = conn.execute(
+            "SELECT DISTINCT s.* FROM sales s "
+            "LEFT JOIN sale_items si ON si.sale_id=s.id "
+            "LEFT JOIN parts p ON p.id=si.part_id "
+            "WHERE (s.sale_channel='tyre' OR p.item_kind='tyre') AND s.sale_date BETWEEN ? AND ? "
+            "ORDER BY s.sale_date DESC, s.id DESC",
+            (start, end),
+        ).fetchall()
+        purchase_rows = conn.execute(
+            "SELECT DISTINCT pu.* FROM purchases pu "
+            "LEFT JOIN purchase_items pi ON pi.purchase_id=pu.id "
+            "LEFT JOIN parts p ON p.id=pi.part_id "
+            "WHERE (pu.purchase_channel='tyre' OR p.item_kind='tyre') AND pu.purchase_date BETWEEN ? AND ? "
+            "ORDER BY pu.purchase_date DESC, pu.id DESC",
+            (start, end),
+        ).fetchall()
+        stock_rows = conn.execute(
+            "SELECT p.*, tp.model, tp.tyre_size, tp.tube_type FROM parts p "
+            "LEFT JOIN tyre_profiles tp ON tp.part_id=p.id WHERE p.item_kind='tyre' ORDER BY p.brand, p.name"
+        ).fetchall()
+        stock_summary = conn.execute(
+            "SELECT COUNT(*) n, COALESCE(SUM(qty*purchase_price),0) v, "
+            "COALESCE(SUM(CASE WHEN qty<=min_qty THEN 1 ELSE 0 END),0) low "
+            "FROM parts WHERE item_kind='tyre'"
+        ).fetchone()
+    return render_template(
+        "tyre_reports.html",
+        start=start,
+        end=end,
+        sales_total=sales_total,
+        service_tyre_total=service_tyre_total,
+        purchase_total=purchase_total,
+        sales_rows=sales_rows,
+        purchase_rows=purchase_rows,
+        stock_rows=stock_rows,
+        stock_summary=stock_summary,
+    )
+
+
+@app.get("/export/tyres.csv")
+def export_tyres():
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT p.part_no, p.brand, tp.manufacturer, tp.model, tp.tyre_size, tp.tube_type, tp.position, "
+            "tp.vehicle_category, p.qty, p.min_qty, p.purchase_price, p.sale_price, p.gst_rate, p.hsn_code, p.tax_classification "
+            "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id WHERE p.item_kind='tyre' ORDER BY p.brand, p.name"
+        ).fetchall()
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Tyre Code", "Brand", "Manufacturer", "Model", "Size", "Tube Type", "Position", "Vehicle Category", "Stock", "Min Stock", "Purchase Price", "Selling Price", "GST %", "HSN Code", "Tax Classification"])
+    for row in rows:
+        writer.writerow([csv_safe(v) for v in row])
+    return Response(
+        "\ufeff" + output.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=SwarnaGowri_Tyre_Stock_{date.today().strftime('%Y%m%d')}.csv"},
+    )
 
 
 @app.get("/purchases")
@@ -1103,10 +1647,17 @@ def purchases_list():
     return render_template("purchases.html", purchases=rows)
 
 
-@app.route("/purchases/new", methods=["GET", "POST"])
-def purchase_new():
+def _purchase_new_impl(channel: str = "general"):
+    is_tyre = channel == "tyre"
     with db_conn() as conn:
-        parts = conn.execute("SELECT * FROM parts ORDER BY name").fetchall()
+        if is_tyre:
+            parts = conn.execute(
+                "SELECT p.*, tp.manufacturer, tp.model, tp.tyre_size, tp.tube_type, tp.position "
+                "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+                "WHERE p.item_kind='tyre' ORDER BY p.brand, p.name"
+            ).fetchall()
+        else:
+            parts = conn.execute("SELECT * FROM parts ORDER BY item_kind, name").fetchall()
     if request.method == "POST":
         try:
             rows = parse_part_rows(request.form)
@@ -1121,8 +1672,8 @@ def purchase_new():
             purchase_no = next_number("PUR", "purchases", "purchase_no")
             with db_conn() as conn:
                 cur = conn.execute(
-                    "INSERT INTO purchases(purchase_no,purchase_date,supplier_name,supplier_phone,supplier_invoice_no,subtotal,notes,created_at) VALUES(?,?,?,?,?,?,?,?)",
-                    (purchase_no, purchase_date, supplier, phone, invoice_ref, subtotal, notes, now_text()),
+                    "INSERT INTO purchases(purchase_no,purchase_date,supplier_name,supplier_phone,supplier_invoice_no,subtotal,purchase_channel,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                    (purchase_no, purchase_date, supplier, phone, invoice_ref, subtotal, channel, notes, now_text()),
                 )
                 purchase_id = int(cur.lastrowid)
                 for part_id, qty, rate in rows:
@@ -1132,26 +1683,49 @@ def purchase_new():
                     before, after = float(part["qty"]), round(float(part["qty"]) + qty, 3)
                     amount = round(qty * rate, 2)
                     conn.execute(
-                        "INSERT INTO purchase_items(purchase_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
-                        (purchase_id, part_id, part["part_no"], part["name"], qty, rate, amount),
+                        "INSERT INTO purchase_items(purchase_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (purchase_id, part_id, part["part_no"], part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
                     )
                     conn.execute("UPDATE parts SET qty=?,purchase_price=?,updated_at=? WHERE id=?", (after, rate, now_text(), part_id))
-                    record_stock_movement(conn, part_id, "PURCHASE", purchase_no, qty, before, after, "Stock received", purchase_date)
+                    record_stock_movement(conn, part_id, "PURCHASE", purchase_no, qty, before, after, "Tyre stock received" if is_tyre else "Stock received", purchase_date)
             flash(f"Purchase {purchase_no} saved. Stock has been increased automatically.", "success")
-            return redirect(url_for("purchases_list"))
+            return redirect(url_for("tyre_purchases_list" if is_tyre else "purchases_list"))
         except (ValueError, sqlite3.Error) as exc:
             flash(str(exc), "error")
-    return render_template("purchase_form.html", parts=parts, purchase=None, purchase_items=[], revisions=[])
+    tmpl = "tyre_purchase_form.html" if is_tyre else "purchase_form.html"
+    return render_template(tmpl, parts=parts, purchase=None, purchase_items=[], revisions=[])
 
 
-@app.route("/purchases/<int:purchase_id>/edit", methods=["GET", "POST"])
-def purchase_edit(purchase_id: int):
+@app.route("/purchases/new", methods=["GET", "POST"])
+def purchase_new():
+    return _purchase_new_impl("general")
+
+
+@app.route("/tyres/purchases/new", methods=["GET", "POST"])
+def tyre_purchase_new():
+    return _purchase_new_impl("tyre")
+
+
+def _purchase_edit_impl(purchase_id: int, channel: str | None = None):
     with db_conn() as conn:
         purchase = conn.execute("SELECT * FROM purchases WHERE id=?", (purchase_id,)).fetchone()
         if not purchase:
             abort(404)
+        effective_channel = channel or (purchase["purchase_channel"] or "general")
+        is_tyre = effective_channel == "tyre"
         purchase_items = conn.execute("SELECT * FROM purchase_items WHERE purchase_id=? ORDER BY id", (purchase_id,)).fetchall()
-        parts = conn.execute("SELECT * FROM parts ORDER BY name").fetchall()
+        if is_tyre:
+            existing_ids = tuple({int(it["part_id"]) for it in purchase_items})
+            parts = conn.execute(
+                "SELECT p.*, tp.manufacturer, tp.model, tp.tyre_size, tp.tube_type, tp.position "
+                "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+                "WHERE p.item_kind='tyre' OR p.id IN ({}) ORDER BY p.brand, p.name".format(
+                    ",".join("?" for _ in existing_ids) if existing_ids else "-1"
+                ),
+                existing_ids,
+            ).fetchall()
+        else:
+            parts = conn.execute("SELECT * FROM parts ORDER BY item_kind, name").fetchall()
         revisions = get_revisions(conn, "purchase", purchase_id)
 
     if request.method == "POST":
@@ -1194,8 +1768,8 @@ def purchase_edit(purchase_id: int):
                     after = round(before + qty, 3)
                     amount = round(qty * rate, 2)
                     conn.execute(
-                        "INSERT INTO purchase_items(purchase_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
-                        (purchase_id, part_id, part["part_no"], part["name"], qty, rate, amount),
+                        "INSERT INTO purchase_items(purchase_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (purchase_id, part_id, part["part_no"], part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
                     )
                     conn.execute("UPDATE parts SET qty=?,purchase_price=?,updated_at=? WHERE id=?", (after, rate, now_text(), part_id))
                     record_stock_movement(conn, part_id, "PURCHASE", purchase_no, qty, before, after, f"Updated purchase {purchase_no}", purchase_date)
@@ -1237,10 +1811,21 @@ def purchase_edit(purchase_id: int):
                 flash("Purchase updated successfully.", "success")
             else:
                 flash("No changes detected. Purchase remains unchanged.", "info")
-            return redirect(url_for("purchase_edit", purchase_id=purchase_id))
+            return redirect(url_for("tyre_purchase_edit" if is_tyre else "purchase_edit", purchase_id=purchase_id))
         except (ValueError, sqlite3.Error) as exc:
             flash(f"Changes could not be saved. No stock changes were applied. {exc}", "error")
-    return render_template("purchase_form.html", parts=parts, purchase=purchase, purchase_items=purchase_items, revisions=revisions)
+    tmpl = "tyre_purchase_form.html" if is_tyre else "purchase_form.html"
+    return render_template(tmpl, parts=parts, purchase=purchase, purchase_items=purchase_items, revisions=revisions)
+
+
+@app.route("/purchases/<int:purchase_id>/edit", methods=["GET", "POST"])
+def purchase_edit(purchase_id: int):
+    return _purchase_edit_impl(purchase_id)
+
+
+@app.route("/tyres/purchases/<int:purchase_id>/edit", methods=["GET", "POST"])
+def tyre_purchase_edit(purchase_id: int):
+    return _purchase_edit_impl(purchase_id, channel="tyre")
 
 
 @app.get("/sales")
@@ -1250,10 +1835,17 @@ def sales_list():
     return render_template("sales.html", sales=rows)
 
 
-@app.route("/sales/new", methods=["GET", "POST"])
-def sale_new():
+def _sale_new_impl(channel: str = "general"):
+    is_tyre = channel == "tyre"
     with db_conn() as conn:
-        parts = conn.execute("SELECT * FROM parts WHERE qty>0 ORDER BY name").fetchall()
+        if is_tyre:
+            parts = conn.execute(
+                "SELECT p.*, tp.manufacturer, tp.model, tp.tyre_size, tp.tube_type, tp.position "
+                "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+                "WHERE p.item_kind='tyre' AND p.qty>0 ORDER BY p.brand, p.name"
+            ).fetchall()
+        else:
+            parts = conn.execute("SELECT * FROM parts WHERE qty>0 ORDER BY item_kind, name").fetchall()
     if request.method == "POST":
         try:
             rows = parse_part_rows(request.form)
@@ -1278,8 +1870,8 @@ def sale_new():
             with db_conn() as conn:
                 customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
                 cur = conn.execute(
-                    "INSERT INTO sales(invoice_no,sale_date,customer_id,customer_name,customer_phone,customer_address,subtotal,discount,advance,total,payment_mode,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (invoice_no, sale_date, customer_id, customer_name, customer_phone, customer_address, subtotal, discount, advance, total, payment_mode, notes, now_text()),
+                    "INSERT INTO sales(invoice_no,sale_date,customer_id,customer_name,customer_phone,customer_address,subtotal,discount,advance,total,payment_mode,sale_channel,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (invoice_no, sale_date, customer_id, customer_name, customer_phone, customer_address, subtotal, discount, advance, total, payment_mode, channel, notes, now_text()),
                 )
                 sale_id = int(cur.lastrowid)
                 for part_id, qty, rate in rows:
@@ -1292,8 +1884,8 @@ def sale_new():
                     after = round(before - qty, 3)
                     amount = round(qty * rate, 2)
                     conn.execute(
-                        "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
-                        (sale_id, part_id, part["part_no"], part["name"], qty, rate, amount),
+                        "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (sale_id, part_id, part["part_no"], part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
                     )
                     conn.execute("UPDATE parts SET qty=?,updated_at=? WHERE id=?", (after, now_text(), part_id))
                     record_stock_movement(conn, part_id, "SALE", invoice_no, -qty, before, after, "Sold to customer", sale_date)
@@ -1316,18 +1908,50 @@ def sale_new():
             return redirect(url_for("sales_invoice", sale_id=sale_id))
         except (ValueError, sqlite3.Error) as exc:
             flash(str(exc), "error")
-    return render_template("sale_form.html", parts=parts, bill=None, bill_items=[], revisions=[])
+    tmpl = "tyre_sale_form.html" if is_tyre else "sale_form.html"
+    return render_template(tmpl, parts=parts, bill=None, bill_items=[], revisions=[])
 
 
 @app.route("/sales/<int:sale_id>/edit", methods=["GET", "POST"])
 def sale_edit(sale_id: int):
+    return _sale_edit_impl(sale_id)
+
+
+@app.route("/tyres/sales/<int:sale_id>/edit", methods=["GET", "POST"])
+def tyre_sale_edit(sale_id: int):
+    return _sale_edit_impl(sale_id, channel="tyre")
+
+
+@app.route("/sales/new", methods=["GET", "POST"])
+def sale_new():
+    return _sale_new_impl("general")
+
+
+@app.route("/tyres/sales/new", methods=["GET", "POST"])
+def tyre_sale_new():
+    return _sale_new_impl("tyre")
+
+
+def _sale_edit_impl(sale_id: int, channel: str | None = None):
     with db_conn() as conn:
         bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
         if not bill:
             abort(404)
+        effective_channel = channel or (bill["sale_channel"] or "general")
+        is_tyre = effective_channel == "tyre"
         bill_items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
         existing_ids = {int(it["part_id"]) for it in bill_items}
-        all_parts = conn.execute("SELECT * FROM parts ORDER BY name").fetchall()
+        if is_tyre:
+            all_parts = conn.execute(
+                "SELECT p.*, tp.manufacturer, tp.model, tp.tyre_size, tp.tube_type, tp.position "
+                "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+                "WHERE p.item_kind='tyre' OR p.id IN ({}) ORDER BY p.brand, p.name".format(
+                    ",".join("?" for _ in existing_ids) if existing_ids else "-1"
+                ),
+                tuple(existing_ids),
+            ).fetchall()
+        else:
+            all_parts = conn.execute("SELECT * FROM parts ORDER BY item_kind, name").fetchall()
         parts = [p for p in all_parts if float(p["qty"]) > 0 or int(p["id"]) in existing_ids]
         revisions = get_revisions(conn, "sales", sale_id)
 
@@ -1385,8 +2009,8 @@ def sale_edit(sale_id: int):
                     after = round(before - qty, 3)
                     amount = round(qty * rate, 2)
                     conn.execute(
-                        "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
-                        (sale_id, part_id, part["part_no"], part["name"], qty, rate, amount),
+                        "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (sale_id, part_id, part["part_no"], part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
                     )
                     conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (after, now_text(), part_id))
                     record_stock_movement(conn, part_id, "SALE", invoice_no, -qty, before, after, f"Updated sales invoice {invoice_no}", sale_date)
@@ -1433,7 +2057,8 @@ def sale_edit(sale_id: int):
             return redirect(url_for("sales_invoice", sale_id=sale_id))
         except (ValueError, sqlite3.Error) as exc:
             flash(f"Changes could not be saved. No stock changes were applied. {exc}", "error")
-    return render_template("sale_form.html", parts=parts, bill=bill, bill_items=bill_items, qty_by_part=qty_by_part, revisions=revisions)
+    tmpl = "tyre_sale_form.html" if is_tyre else "sale_form.html"
+    return render_template(tmpl, parts=parts, bill=bill, bill_items=bill_items, qty_by_part=qty_by_part, revisions=revisions)
 
 
 @app.get("/sales/<int:sale_id>/invoice")
@@ -1471,7 +2096,7 @@ def services_list():
 @app.route("/services/new", methods=["GET", "POST"])
 def service_new():
     with db_conn() as conn:
-        parts = conn.execute("SELECT * FROM parts WHERE qty>0 ORDER BY name").fetchall()
+        parts = conn.execute("SELECT * FROM parts WHERE qty>0 ORDER BY item_kind, name").fetchall()
     if request.method == "POST":
         try:
             part_rows = parse_part_rows(request.form, prefix="part_") if request.form.getlist("part_part_id") and any(request.form.getlist("part_part_id")) else []
@@ -1525,8 +2150,8 @@ def service_new():
                     after = round(before - qty, 3)
                     amount = round(qty * rate, 2)
                     conn.execute(
-                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
-                        (service_id, "part", part_id, part["name"], qty, rate, amount),
+                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (service_id, "part", part_id, part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
                     )
                     conn.execute("UPDATE parts SET qty=?,updated_at=? WHERE id=?", (after, now_text(), part_id))
                     record_stock_movement(conn, part_id, "SERVICE", invoice_no, -qty, before, after, "Used in vehicle service", service_date)
@@ -1567,7 +2192,7 @@ def service_edit(service_id: int):
         part_items = [it for it in all_items if it["item_type"] == "part"]
         labour_items = [it for it in all_items if it["item_type"] == "labour"]
         existing_ids = {int(it["part_id"]) for it in part_items if it["part_id"] is not None}
-        all_parts = conn.execute("SELECT * FROM parts ORDER BY name").fetchall()
+        all_parts = conn.execute("SELECT * FROM parts ORDER BY item_kind, name").fetchall()
         parts = [p for p in all_parts if float(p["qty"]) > 0 or int(p["id"]) in existing_ids]
         customer_address = ""
         if bill["customer_id"]:
@@ -1648,8 +2273,8 @@ def service_edit(service_id: int):
                     after = round(before - qty, 3)
                     amount = round(qty * rate, 2)
                     conn.execute(
-                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
-                        (service_id, "part", part_id, part["name"], qty, rate, amount),
+                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (service_id, "part", part_id, part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
                     )
                     conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (after, now_text(), part_id))
                     record_stock_movement(conn, part_id, "SERVICE", invoice_no, -qty, before, after, f"Updated service invoice {invoice_no}", service_date)
@@ -2078,7 +2703,7 @@ def stock_movements():
 def settings():
     keys = [
         "shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone",
-        "business_type", "cloud_backup_path",
+        "business_type", "cloud_backup_path", "gst_rates_list",
         "whatsapp_auto_send", "whatsapp_include_balance_default",
         "whatsapp_template_name", "whatsapp_template_language",
     ]
@@ -2098,6 +2723,18 @@ def settings():
             shop_address = request.form.get("shop_address", "").strip()[:300]
             business_type = validate_label(request.form.get("business_type", ""), "Business type", max_length=60)
             cloud_backup_path = request.form.get("cloud_backup_path", "").strip()[:500]
+            raw_gst_rates = request.form.get("gst_rates_list", "0, 5, 12, 18, 28").strip()[:120]
+            parsed_rates = []
+            for tok in re.split(r"[,;\s]+", raw_gst_rates):
+                tok = tok.strip().rstrip("%")
+                if not tok:
+                    continue
+                val = round(float(tok), 2)
+                if val < 0 or val > 100:
+                    raise ValueError("GST rate options must be between 0 and 100.")
+                if val not in parsed_rates:
+                    parsed_rates.append(val)
+            gst_rates_list = ", ".join(str(int(r)) if r.is_integer() else f"{r:g}" for r in sorted(parsed_rates)) or "0, 5, 12, 18, 28"
             wa_auto_send = "1" if request.form.get("whatsapp_auto_send") == "1" else "0"
             wa_include_balance = "1" if request.form.get("whatsapp_include_balance_default") == "1" else "0"
             wa_template_name = request.form.get("whatsapp_template_name", "").strip()[:120]
@@ -2106,6 +2743,7 @@ def settings():
                 "shop_name": shop_name, "owner_name": owner_name, "shop_address": shop_address,
                 "shop_phone": shop_phone, "primary_phone": primary_phone,
                 "business_type": business_type, "cloud_backup_path": cloud_backup_path,
+                "gst_rates_list": gst_rates_list,
                 "whatsapp_auto_send": wa_auto_send,
                 "whatsapp_include_balance_default": wa_include_balance,
                 "whatsapp_template_name": wa_template_name,
@@ -2235,12 +2873,15 @@ def backup_restore():
 @app.get("/export/stock.csv")
 def export_stock():
     with db_conn() as conn:
-        rows = conn.execute("SELECT part_no,name,brand,category,unit,qty,min_qty,purchase_price,sale_price FROM parts ORDER BY name").fetchall()
+        rows = conn.execute(
+            "SELECT item_kind,part_no,name,brand,category,unit,qty,min_qty,purchase_price,sale_price,gst_rate,hsn_code,tax_classification FROM parts ORDER BY item_kind,name"
+        ).fetchall()
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["Part Number", "Part Name", "Brand", "Category", "Unit", "Stock", "Minimum Stock", "Purchase Price", "Selling Price"])
+    writer.writerow(["Product Type", "Part / Tyre Code", "Name", "Brand", "Category", "Unit", "Stock", "Minimum Stock", "Purchase Price", "Selling Price", "GST %", "HSN Code", "Tax Classification"])
     for row in rows:
-        writer.writerow([csv_safe(v) for v in row])
+        formatted = [format_item_type_label(row["item_kind"])] + [row[k] for k in ("part_no", "name", "brand", "category", "unit", "qty", "min_qty", "purchase_price", "sale_price", "gst_rate", "hsn_code", "tax_classification")]
+        writer.writerow([csv_safe(v) for v in formatted])
     return Response("\ufeff" + output.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f"attachment; filename=SwarnaGowri_Stock_Report_{date.today().strftime('%Y%m%d')}.csv"})
 

@@ -1,0 +1,60 @@
+{% extends 'base.html' %}{% block title %}Tyre Dashboard{% endblock %}{% block breadcrumb %}Tyre Management › Dashboard{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">TYRE MANAGEMENT</p>
+    <h1>Tyre Dashboard</h1>
+    <p class="muted">Live tyre stock, daily sales, receiving and low-stock alerts.</p>
+  </div>
+  <div class="heading-actions">
+    <a class="btn btn-outline" href="{{ url_for('tyre_purchase_new') }}">⇧ Receive Tyre Stock</a>
+    <a class="btn btn-primary" href="{{ url_for('tyre_sale_new') }}">＋ New Tyre Sale</a>
+  </div>
+</div>
+
+<div class="metrics-grid">
+  <div class="metric-card"><span>Tyre SKUs</span><strong>{{ stats.total_skus }}</strong><small>Active catalogue items</small></div>
+  <div class="metric-card"><span>Tyres in stock</span><strong>{{ '%.3g'|format(stats.total_units) }}</strong><small>Total units available</small></div>
+  <div class="metric-card"><span>Stock value</span><strong>₹{{ '%.2f'|format(stats.stock_value) }}</strong><small>At purchase cost</small></div>
+  <div class="metric-card"><span>Low-stock tyres</span><strong>{{ stats.low_stock }}</strong><small><a class="text-link" href="{{ url_for('tyres_list', low=1) }}">View low stock</a></small></div>
+</div>
+
+<div class="metrics-grid" style="margin-top:16px">
+  <div class="metric-card"><span>Today's tyre sales</span><strong>₹{{ '%.2f'|format(today_tyre_sales) }}</strong><small>{{ today }}</small></div>
+  <div class="metric-card"><span>Today's tyre purchases</span><strong>₹{{ '%.2f'|format(today_tyre_purchases) }}</strong><small>{{ today }}</small></div>
+</div>
+
+<div class="two-column" style="margin-top:18px">
+  <div class="panel">
+    <div class="panel-heading"><div><h2>Low-stock tyres</h2><p>Items at or below minimum stock</p></div><a class="text-link" href="{{ url_for('tyres_list', low=1) }}">View all</a></div>
+    {% if low_tyres %}
+    <div class="table-wrap"><table><thead><tr><th>Tyre</th><th>Size</th><th>Stock</th><th></th></tr></thead><tbody>
+      {% for t in low_tyres %}
+      <tr>
+        <td><b>{{ t.brand or t.name }} {{ t.model or '' }}</b><small class="cell-sub">{{ t.part_no }}</small></td>
+        <td>{{ t.tyre_size or '—' }}<small class="cell-sub">{{ t.tube_type or '' }}</small></td>
+        <td><span class="stock-pill low">{{ '%.3g'|format(t.qty) }} pcs</span></td>
+        <td><a class="table-action" href="{{ url_for('tyre_purchase_new') }}">Restock</a></td>
+      </tr>
+      {% endfor %}
+    </tbody></table></div>
+    {% else %}<div class="empty-state"><span>◎</span><b>All tyres healthy</b><small>No tyres are at or below minimum stock.</small></div>{% endif %}
+  </div>
+
+  <div class="panel">
+    <div class="panel-heading"><div><h2>Recent tyre sales</h2><p>Latest bills containing tyres</p></div><a class="text-link" href="{{ url_for('tyre_sales_list') }}">View all</a></div>
+    {% if recent_sales %}
+    <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Customer</th><th>Total</th><th></th></tr></thead><tbody>
+      {% for s in recent_sales %}
+      <tr>
+        <td><b>{{ s.invoice_no }}</b><small class="cell-sub">{{ s.sale_date }}</small></td>
+        <td>{{ s.customer_name or 'Walk-in' }}<small class="cell-sub">{{ s.payment_mode }}</small></td>
+        <td>₹{{ '%.2f'|format(s.total) }}</td>
+        <td><a class="table-action" href="{{ url_for('sales_invoice', sale_id=s.id) }}">View</a></td>
+      </tr>
+      {% endfor %}
+    </tbody></table></div>
+    {% else %}<div class="empty-state"><span>₹</span><b>No tyre sales yet</b><small>Create your first tyre sale to see it here.</small></div>{% endif %}
+  </div>
+</div>
+{% endblock %}

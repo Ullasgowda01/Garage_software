@@ -1,0 +1,48 @@
+{% extends 'base.html' %}{% block title %}Tyre Reports{% endblock %}{% block breadcrumb %}Tyre Management › Reports{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">TYRE REPORTS</p>
+    <h1>Tyre Reports</h1>
+    <p class="muted">Tyre sales, service usage, purchases and current tyre valuation.</p>
+  </div>
+  <a class="btn btn-outline" href="{{ url_for('export_tyres') }}" data-desktop-save data-kind="csv" data-filename="SwarnaGowri_Tyre_Stock_{{ today.replace('-', '') }}.csv">⇩ Export Tyre Stock CSV</a>
+</div>
+
+<form class="search-toolbar" method="get">
+  <label>From <input type="date" name="from" value="{{ start }}"></label>
+  <label>To <input type="date" name="to" value="{{ end }}"></label>
+  <button class="btn btn-outline" type="submit">Filter</button>
+</form>
+
+<div class="metrics-grid">
+  <div class="metric-card"><span>Tyre sales</span><strong>₹{{ '%.2f'|format(sales_total) }}</strong><small>{{ start }} to {{ end }}</small></div>
+  <div class="metric-card"><span>Tyres in service bills</span><strong>₹{{ '%.2f'|format(service_tyre_total) }}</strong><small>{{ start }} to {{ end }}</small></div>
+  <div class="metric-card"><span>Tyre purchases</span><strong>₹{{ '%.2f'|format(purchase_total) }}</strong><small>{{ start }} to {{ end }}</small></div>
+  <div class="metric-card"><span>Current stock value</span><strong>₹{{ '%.2f'|format(stock_summary.v) }}</strong><small>{{ stock_summary.n }} SKUs · {{ stock_summary.low }} low stock</small></div>
+</div>
+
+<div class="two-column" style="margin-top:18px">
+  <div class="panel">
+    <div class="panel-heading"><div><h2>Tyre sales in period</h2><p>{{ sales_rows|length }} bills</p></div></div>
+    {% if sales_rows %}
+    <div class="table-wrap"><table><thead><tr><th>Invoice</th><th>Date</th><th>Customer</th><th>Total</th></tr></thead><tbody>
+      {% for s in sales_rows %}
+      <tr><td><a class="text-link" href="{{ url_for('sales_invoice', sale_id=s.id) }}">{{ s.invoice_no }}</a></td><td>{{ s.sale_date }}</td><td>{{ s.customer_name or 'Walk-in' }}</td><td>₹{{ '%.2f'|format(s.total) }}</td></tr>
+      {% endfor %}
+    </tbody></table></div>
+    {% else %}<div class="empty-state"><span>₹</span><b>No tyre sales in this period</b></div>{% endif %}
+  </div>
+
+  <div class="panel">
+    <div class="panel-heading"><div><h2>Tyre purchases in period</h2><p>{{ purchase_rows|length }} entries</p></div></div>
+    {% if purchase_rows %}
+    <div class="table-wrap"><table><thead><tr><th>Purchase #</th><th>Date</th><th>Supplier</th><th>Total</th></tr></thead><tbody>
+      {% for p in purchase_rows %}
+      <tr><td><a class="text-link" href="{{ url_for('tyre_purchase_edit', purchase_id=p.id) }}">{{ p.purchase_no }}</a></td><td>{{ p.purchase_date }}</td><td>{{ p.supplier_name }}</td><td>₹{{ '%.2f'|format(p.subtotal) }}</td></tr>
+      {% endfor %}
+    </tbody></table></div>
+    {% else %}<div class="empty-state"><span>⇧</span><b>No tyre purchases in this period</b></div>{% endif %}
+  </div>
+</div>
+{% endblock %}

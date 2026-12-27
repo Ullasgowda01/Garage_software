@@ -42,6 +42,12 @@
   </div>
 
   <div class="divider"></div>
+  <h2>Tax &amp; GST rate presets</h2>
+  <div class="form-grid two compact-fields">
+    <label class="span-2">Configurable GST rates (%)<input name="gst_rates_list" value="{{ values.gst_rates_list or '0, 5, 12, 18, 28' }}" maxlength="120" placeholder="0, 5, 12, 18, 28"><small class="field-help">Comma-separated GST percentages available as quick presets on Spare Parts and Tyres.</small></label>
+  </div>
+
+  <div class="divider"></div>
   <h2>Backup folder</h2>
   <p class="muted small-copy">Choose a Google Drive-synced folder to keep a second copy of your records. Daily backups are also kept on this computer.</p>
   <label>Synced folder path<input name="cloud_backup_path" value="{{ values.cloud_backup_path }}" maxlength="500" placeholder="Your Google Drive backup folder path"><small class="field-help">Leave blank to keep computer backups only.</small></label>
