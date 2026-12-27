@@ -24,7 +24,7 @@ TRACKED_COUNT_TABLES = (
     "customers", "parts", "purchases", "sales", "services",
     "stock_movements", "invoice_revisions", "whatsapp_deliveries", "upi_qr_profiles",
     "vehicles", "job_cards", "job_card_activity_history", "job_card_delivery", "job_card_document_sharing",
-    "service_charges_master",
+    "service_charges_master", "tyre_profiles", "tyre_fitments",
 )
 SENSITIVE_SETTING_KEYS = ("owner_pin_hash", "owner_recovery_hash", "whatsapp_webhook_sync_token")
 
@@ -258,6 +258,16 @@ def create_structured_backup(
                 shutil.copy2(jc_pdf, dest_jc)
                 checksums[f"job_cards/{rel.as_posix()}"] = _sha256_file(dest_jc)
 
+        tyre_img_root = data_layout.get("tyre_images_dir")
+        if tyre_img_root and Path(tyre_img_root).is_dir():
+            staged_tyre_dir = tmp / "tyre_images"
+            staged_tyre_dir.mkdir(parents=True, exist_ok=True)
+            for t_file in sorted(Path(tyre_img_root).iterdir()):
+                if t_file.is_file():
+                    dest_t = staged_tyre_dir / t_file.name
+                    shutil.copy2(t_file, dest_t)
+                    checksums[f"tyre_images/{t_file.name}"] = _sha256_file(dest_t)
+
         manifest = {
             "app_name": APP_NAME,
             "app_version": APP_VERSION,
@@ -394,6 +404,14 @@ def restore_structured_backup(
                 out_jc = jc_dest / rel
                 out_jc.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(jc_pdf, out_jc)
+
+        extracted_tyre_img = tmp / "tyre_images"
+        if extracted_tyre_img.is_dir() and data_layout.get("tyre_images_dir"):
+            tyre_dest = Path(data_layout["tyre_images_dir"])
+            tyre_dest.mkdir(parents=True, exist_ok=True)
+            for t_file in extracted_tyre_img.iterdir():
+                if t_file.is_file():
+                    shutil.copy2(t_file, tyre_dest / t_file.name)
 
     restored_counts = _db_record_counts(db_path)
     if restored_counts != verification["record_counts"]:

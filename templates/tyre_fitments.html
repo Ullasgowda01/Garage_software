@@ -1,0 +1,73 @@
+{% extends 'base.html' %}{% block title %}Tyre Fitments{% endblock %}{% block breadcrumb %}<a href="{{ url_for('tyre_dashboard') }}">Tyre Management</a> › Tyre Fitments{% endblock %}
+{% block content %}
+<div class="page-heading">
+  <div>
+    <p class="eyebrow">TYRE FITMENT &amp; WARRANTY LOG</p>
+    <h1>Tyre Fitment Records</h1>
+    <p class="muted">Associate fitted tyres with vehicle registration numbers, positions, serial numbers and warranty terms.</p>
+  </div>
+  <a class="btn btn-outline" href="{{ url_for('tyre_dashboard') }}">← Tyre Dashboard</a>
+</div>
+
+<form method="post" class="panel form-panel" style="margin-bottom:18px">
+  <h2>Record tyre fitment</h2>
+  <div class="form-grid three">
+    <label>Vehicle registration <input name="vehicle_reg" required maxlength="20" placeholder="e.g. KA16AB1234"></label>
+    <label>Customer name <input name="customer_name" maxlength="80" placeholder="Customer name"></label>
+    <label>Select tyre from catalogue (optional) <select name="part_id">
+        <option value="">Choose tyre (or enter manually below)</option>
+        {% for t in tyres %}
+        <option value="{{ t.id }}">{{ t.brand or t.name }} {{ t.model or '' }} {{ t.tyre_size or '' }} ({{ t.part_no }})</option>
+        {% endfor %}
+      </select></label>
+    <label>Tyre brand <input name="tyre_brand" maxlength="50" placeholder="Auto-filled if tyre selected"></label>
+    <label>Tyre model <input name="tyre_model" maxlength="60" placeholder="Auto-filled if tyre selected"></label>
+    <label>Tyre size <input name="tyre_size" maxlength="40" placeholder="e.g. 90/90-12"></label>
+    <label>Position <select name="position">
+        <option value="Rear">Rear</option>
+        <option value="Front">Front</option>
+        <option value="Both">Both</option>
+      </select></label>
+    <label>Fitting date <input type="date" name="fitting_date" value="{{ today }}" required></label>
+    <label>Serial number (optional) <input name="serial_no" maxlength="60" placeholder="Tyre serial no."></label>
+    <label>Warranty duration (optional) <input name="warranty_duration" maxlength="40" placeholder="e.g. 24 Months"></label>
+    <label class="span-2">Warranty notes / fitment notes <input name="warranty_notes" maxlength="240" placeholder="Optional warranty or rim/valve notes"></label>
+  </div>
+  <div class="form-actions">
+    <button class="btn btn-primary" type="submit">Save fitment record</button>
+  </div>
+</form>
+
+<form class="search-toolbar" method="get">
+  <div class="search-box"><span>⌕</span><input name="q" maxlength="100" value="{{ q }}" placeholder="Search by vehicle registration, customer, brand, size or serial..."></div>
+  <button class="btn btn-outline" type="submit">Search</button>
+  {% if q %}<a class="text-link" href="{{ url_for('tyre_fitments_list') }}">Clear</a>{% endif %}
+</form>
+
+<div class="panel">
+  <div class="panel-heading"><div><h2>Fitment history</h2><p>{{ fitments|length }} records</p></div></div>
+  {% if fitments %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>Fitting Date</th><th>Vehicle Reg.</th><th>Customer</th><th>Tyre</th><th>Position</th><th>Serial / Warranty</th></tr>
+      </thead>
+      <tbody>
+        {% for f in fitments %}
+        <tr>
+          <td>{{ f.fitting_date }}</td>
+          <td><b>{{ f.vehicle_reg }}</b></td>
+          <td>{{ f.customer_name or '—' }}</td>
+          <td>{{ f.tyre_brand }} {{ f.tyre_model }}<small class="cell-sub">{{ f.tyre_size }}</small></td>
+          <td>{{ f.position }}</td>
+          <td>{{ f.serial_no or '—' }}<small class="cell-sub">{{ f.warranty_duration }}{% if f.warranty_notes %} · {{ f.warranty_notes }}{% endif %}</small></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state"><span>⊕</span><b>No tyre fitments recorded yet</b><small>Use the form above to link fitted tyres to a vehicle.</small></div>
+  {% endif %}
+</div>
+{% endblock %}

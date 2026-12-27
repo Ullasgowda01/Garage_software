@@ -10,6 +10,7 @@ import re
 import shutil
 import sqlite3
 import unicodedata
+import uuid
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,7 @@ EXPORTS_DIR = DATA_LAYOUT["exports_dir"]
 LOGS_DIR = DATA_LAYOUT["logs_dir"]
 UPI_QR_DIR = DATA_LAYOUT["upi_qr_dir"]
 JOB_CARDS_DIR = DATA_LAYOUT["job_cards_dir"]
+TYRE_IMAGES_DIR = DATA_LAYOUT["tyre_images_dir"]
 DB_PATH = DATA_LAYOUT["db_path"]
 
 app = Flask(
@@ -104,11 +106,43 @@ CREATE TABLE IF NOT EXISTS tyre_profiles (
     vehicle_category TEXT NOT NULL DEFAULT '',
     tube_type TEXT NOT NULL DEFAULT 'Tubeless',
     position TEXT NOT NULL DEFAULT 'Both',
+    ply_rating TEXT NOT NULL DEFAULT '',
+    load_index TEXT NOT NULL DEFAULT '',
+    speed_rating TEXT NOT NULL DEFAULT '',
+    batch_or_mfg_date TEXT NOT NULL DEFAULT '',
+    serial_no TEXT NOT NULL DEFAULT '',
+    price_basis TEXT NOT NULL DEFAULT 'inherit',
+    warranty_duration TEXT NOT NULL DEFAULT '',
+    warranty_notes TEXT NOT NULL DEFAULT '',
+    image_path TEXT NOT NULL DEFAULT '',
     supplier_name TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_tyre_size ON tyre_profiles(tyre_size);
 CREATE INDEX IF NOT EXISTS idx_tyre_model ON tyre_profiles(model);
+CREATE TABLE IF NOT EXISTS tyre_fitments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+    vehicle_reg TEXT NOT NULL DEFAULT '',
+    customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+    customer_name TEXT NOT NULL DEFAULT '',
+    part_id INTEGER REFERENCES parts(id) ON DELETE SET NULL,
+    tyre_brand TEXT NOT NULL DEFAULT '',
+    tyre_model TEXT NOT NULL DEFAULT '',
+    tyre_size TEXT NOT NULL DEFAULT '',
+    position TEXT NOT NULL DEFAULT 'Rear',
+    fitting_date TEXT NOT NULL DEFAULT '',
+    serial_no TEXT NOT NULL DEFAULT '',
+    warranty_duration TEXT NOT NULL DEFAULT '',
+    warranty_notes TEXT NOT NULL DEFAULT '',
+    service_id INTEGER REFERENCES services(id) ON DELETE SET NULL,
+    sale_id INTEGER REFERENCES sales(id) ON DELETE SET NULL,
+    job_card_id INTEGER REFERENCES job_cards(id) ON DELETE SET NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tyre_fitments_reg ON tyre_fitments(vehicle_reg);
+CREATE INDEX IF NOT EXISTS idx_tyre_fitments_part ON tyre_fitments(part_id);
 CREATE TABLE IF NOT EXISTS customers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,
@@ -995,6 +1029,21 @@ def init_db() -> None:
             if "unit_snapshot" not in l_cols:
                 conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN unit_snapshot TEXT NOT NULL DEFAULT 'pcs'")
 
+        tp_cols = {row["name"] for row in conn.execute("PRAGMA table_info(tyre_profiles)").fetchall()}
+        for col_name, col_def in (
+            ("ply_rating", "TEXT NOT NULL DEFAULT ''"),
+            ("load_index", "TEXT NOT NULL DEFAULT ''"),
+            ("speed_rating", "TEXT NOT NULL DEFAULT ''"),
+            ("batch_or_mfg_date", "TEXT NOT NULL DEFAULT ''"),
+            ("serial_no", "TEXT NOT NULL DEFAULT ''"),
+            ("price_basis", "TEXT NOT NULL DEFAULT 'inherit'"),
+            ("warranty_duration", "TEXT NOT NULL DEFAULT ''"),
+            ("warranty_notes", "TEXT NOT NULL DEFAULT ''"),
+            ("image_path", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col_name not in tp_cols:
+                conn.execute(f"ALTER TABLE tyre_profiles ADD COLUMN {col_name} {col_def}")
+
         # Existing populated databases should not be blocked by first-time setup wizard
         has_existing_data = (
             conn.execute("SELECT COUNT(*) FROM parts").fetchone()[0] > 0
@@ -1793,11 +1842,39 @@ def quick_create_part():
 def _fetch_tyre(conn: sqlite3.Connection, tyre_id: int):
     return conn.execute(
         "SELECT p.*, tp.manufacturer, tp.model, tp.tyre_size, tp.width, tp.aspect_ratio, "
-        "tp.rim_diameter, tp.vehicle_category, tp.tube_type, tp.position, tp.supplier_name, tp.notes "
+        "tp.rim_diameter, tp.vehicle_category, tp.tube_type, tp.position, "
+        "tp.ply_rating, tp.load_index, tp.speed_rating, tp.batch_or_mfg_date, tp.serial_no, "
+        "tp.price_basis, tp.warranty_duration, tp.warranty_notes, tp.image_path, "
+        "tp.supplier_name, tp.notes "
         "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
         "WHERE p.id=? AND p.item_kind='tyre'",
         (tyre_id,),
     ).fetchone()
+
+
+def validate_and_save_tyre_image(file_storage, dest_dir: Path) -> str:
+    """Validate and save an optional tyre product image to dest_dir; returns filename or ''."""
+    if not file_storage or not getattr(file_storage, "filename", ""):
+        return ""
+    raw_name = str(file_storage.filename)
+    ext = Path(raw_name).suffix.lower()
+    if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+        raise ValueError("Tyre image must be PNG, JPG, JPEG, or WebP.")
+    data = file_storage.read()
+    if not data:
+        return ""
+    if len(data) > 5 * 1024 * 1024:
+        raise ValueError("Tyre image file size must be 5 MB or less.")
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(data)) as im:
+            im.verify()
+    except Exception as exc:
+        raise ValueError("Uploaded tyre image could not be decoded as a valid image.") from exc
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = f"tyre_{uuid.uuid4().hex[:12]}{ext}"
+    (dest_dir / safe_name).write_bytes(data)
+    return safe_name
 
 
 def _validate_tyre_payload(data: Any, conn: sqlite3.Connection, tyre_id: int | None = None, require_qty: bool = True) -> dict[str, Any]:
@@ -1818,9 +1895,21 @@ def _validate_tyre_payload(data: Any, conn: sqlite3.Connection, tyre_id: int | N
         raise ValueError("Select a valid position (Front, Rear, or Both).")
     if not any([brand, manufacturer, model, tyre_size]):
         raise ValueError("Enter at least a Brand, Model, Manufacturer, or Tyre Size.")
-    composed_name = " ".join(x for x in [brand, model, tyre_size] if x).strip() or manufacturer or part_no
+    raw_name = str(data.get("name", "") or "").strip()[:80]
+    composed_name = raw_name or (" ".join(x for x in [brand, model, tyre_size] if x).strip() or manufacturer or part_no)
     composed_name = composed_name[:80]
     category = vehicle_category or "Tyre"
+    unit = str(data.get("unit", "pcs") or "pcs").strip()[:16] or "pcs"
+    ply_rating = str(data.get("ply_rating", "") or "").strip()[:24]
+    load_index = str(data.get("load_index", "") or "").strip()[:24]
+    speed_rating = str(data.get("speed_rating", "") or "").strip()[:24]
+    batch_or_mfg_date = str(data.get("batch_or_mfg_date", "") or "").strip()[:40]
+    serial_no = str(data.get("serial_no", "") or "").strip()[:60]
+    price_basis = str(data.get("price_basis", "inherit") or "inherit").strip().lower()
+    if price_basis not in ("inherit", "exclusive", "inclusive"):
+        price_basis = "inherit"
+    warranty_duration = str(data.get("warranty_duration", "") or "").strip()[:40]
+    warranty_notes = str(data.get("warranty_notes", "") or "").strip()[:240]
 
     purchase_price = amount_value(data.get("purchase_price"), "Purchase price")
     sale_price = amount_value(data.get("sale_price"), "Selling price")
@@ -1858,7 +1947,7 @@ def _validate_tyre_payload(data: Any, conn: sqlite3.Connection, tyre_id: int | N
         "name": composed_name,
         "brand": brand,
         "category": category,
-        "unit": "pcs",
+        "unit": unit,
         "purchase_price": purchase_price,
         "sale_price": sale_price,
         "qty": qty,
@@ -1875,9 +1964,27 @@ def _validate_tyre_payload(data: Any, conn: sqlite3.Connection, tyre_id: int | N
         "vehicle_category": vehicle_category,
         "tube_type": tube_type,
         "position": position,
+        "ply_rating": ply_rating,
+        "load_index": load_index,
+        "speed_rating": speed_rating,
+        "batch_or_mfg_date": batch_or_mfg_date,
+        "serial_no": serial_no,
+        "price_basis": price_basis,
+        "warranty_duration": warranty_duration,
+        "warranty_notes": warranty_notes,
         "supplier_name": supplier_name,
         "notes": notes,
     }
+
+
+@app.get("/tyre-images/<path:filename>")
+def serve_tyre_image(filename: str):
+    if "/" in filename or "\\" in filename or ".." in filename:
+        abort(400)
+    target = (TYRE_IMAGES_DIR / filename).resolve()
+    if target.parent != TYRE_IMAGES_DIR.resolve() or not target.is_file():
+        abort(404)
+    return send_file(target)
 
 
 @app.get("/tyres/dashboard")
@@ -1887,7 +1994,8 @@ def tyre_dashboard():
         stats = conn.execute(
             "SELECT COUNT(*) AS total_skus, COALESCE(SUM(qty),0) AS total_units, "
             "COALESCE(SUM(qty*purchase_price),0) AS stock_value, "
-            "COALESCE(SUM(CASE WHEN qty<=min_qty THEN 1 ELSE 0 END),0) AS low_stock "
+            "COALESCE(SUM(CASE WHEN qty<=min_qty THEN 1 ELSE 0 END),0) AS low_stock, "
+            "COALESCE(SUM(CASE WHEN qty<=0 THEN 1 ELSE 0 END),0) AS out_of_stock "
             "FROM parts WHERE item_kind='tyre'"
         ).fetchone()
         today_tyre_sales = conn.execute(
@@ -1935,10 +2043,17 @@ def tyre_dashboard():
 @app.get("/tyres")
 def tyres_list():
     q = request.args.get("q", "").strip()
+    brand_filter = request.args.get("brand", "").strip()
+    size_filter = request.args.get("tyre_size", "").strip()
+    category_filter = request.args.get("vehicle_category", "").strip()
+    stock_status = request.args.get("stock_status", "").strip()
     low_only = request.args.get("low", "") == "1"
+    if low_only and not stock_status:
+        stock_status = "low"
     sql = (
         "SELECT p.*, tp.manufacturer, tp.model, tp.tyre_size, tp.width, tp.aspect_ratio, "
-        "tp.rim_diameter, tp.vehicle_category, tp.tube_type, tp.position, tp.supplier_name "
+        "tp.rim_diameter, tp.vehicle_category, tp.tube_type, tp.position, tp.supplier_name, "
+        "tp.ply_rating, tp.load_index, tp.speed_rating, tp.warranty_duration, tp.image_path "
         "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
         "WHERE p.item_kind='tyre'"
     )
@@ -1946,15 +2061,44 @@ def tyres_list():
     if q:
         sql += (
             " AND (p.part_no LIKE ? OR p.name LIKE ? OR p.brand LIKE ? OR p.hsn_code LIKE ? "
-            "OR tp.manufacturer LIKE ? OR tp.model LIKE ? OR tp.tyre_size LIKE ? OR tp.vehicle_category LIKE ?)"
+            "OR tp.manufacturer LIKE ? OR tp.model LIKE ? OR tp.tyre_size LIKE ? "
+            "OR tp.rim_diameter LIKE ? OR tp.vehicle_category LIKE ? OR tp.tube_type LIKE ?)"
         )
-        params.extend([f"%{q}%"] * 8)
-    if low_only:
+        params.extend([f"%{q}%"] * 10)
+    if brand_filter:
+        sql += " AND LOWER(p.brand)=LOWER(?)"
+        params.append(brand_filter)
+    if size_filter:
+        sql += " AND LOWER(tp.tyre_size)=LOWER(?)"
+        params.append(size_filter)
+    if category_filter:
+        sql += " AND LOWER(tp.vehicle_category)=LOWER(?)"
+        params.append(category_filter)
+    if stock_status == "available":
+        sql += " AND p.qty>0"
+    elif stock_status == "low":
         sql += " AND p.qty<=p.min_qty"
+    elif stock_status == "out":
+        sql += " AND p.qty<=0"
     sql += " ORDER BY p.brand COLLATE NOCASE, p.name COLLATE NOCASE"
     with db_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
-    return render_template("tyres.html", tyres=rows, q=q, low_only=low_only)
+        brands = [r[0] for r in conn.execute("SELECT DISTINCT brand FROM parts WHERE item_kind='tyre' AND brand!='' ORDER BY brand").fetchall()]
+        sizes = [r[0] for r in conn.execute("SELECT DISTINCT tp.tyre_size FROM tyre_profiles tp JOIN parts p ON p.id=tp.part_id WHERE p.item_kind='tyre' AND tp.tyre_size!='' ORDER BY tp.tyre_size").fetchall()]
+        categories = [r[0] for r in conn.execute("SELECT DISTINCT tp.vehicle_category FROM tyre_profiles tp JOIN parts p ON p.id=tp.part_id WHERE p.item_kind='tyre' AND tp.vehicle_category!='' ORDER BY tp.vehicle_category").fetchall()]
+    return render_template(
+        "tyres.html",
+        tyres=rows,
+        q=q,
+        low_only=(stock_status == "low"),
+        brand_filter=brand_filter,
+        size_filter=size_filter,
+        category_filter=category_filter,
+        stock_status=stock_status,
+        brands=brands,
+        sizes=sizes,
+        categories=categories,
+    )
 
 
 @app.route("/tyres/new", methods=["GET", "POST"])
@@ -1968,6 +2112,8 @@ def tyre_form(tyre_id: int | None = None):
         try:
             with db_conn() as conn:
                 cleaned = _validate_tyre_payload(request.form, conn, tyre_id=tyre_id, require_qty=True)
+                uploaded_img = validate_and_save_tyre_image(request.files.get("product_image"), TYRE_IMAGES_DIR)
+                image_path = uploaded_img or (tyre["image_path"] if tyre else "")
                 if tyre:
                     before = float(tyre["qty"])
                     conn.execute(
@@ -1980,16 +2126,24 @@ def tyre_form(tyre_id: int | None = None):
                         ),
                     )
                     conn.execute(
-                        "INSERT INTO tyre_profiles(part_id,manufacturer,model,tyre_size,width,aspect_ratio,rim_diameter,vehicle_category,tube_type,position,supplier_name,notes) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                        "INSERT INTO tyre_profiles(part_id,manufacturer,model,tyre_size,width,aspect_ratio,rim_diameter,vehicle_category,tube_type,position,ply_rating,load_index,speed_rating,batch_or_mfg_date,serial_no,price_basis,warranty_duration,warranty_notes,image_path,supplier_name,notes) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                         "ON CONFLICT(part_id) DO UPDATE SET manufacturer=excluded.manufacturer,model=excluded.model,"
                         "tyre_size=excluded.tyre_size,width=excluded.width,aspect_ratio=excluded.aspect_ratio,"
                         "rim_diameter=excluded.rim_diameter,vehicle_category=excluded.vehicle_category,"
-                        "tube_type=excluded.tube_type,position=excluded.position,supplier_name=excluded.supplier_name,notes=excluded.notes",
+                        "tube_type=excluded.tube_type,position=excluded.position,ply_rating=excluded.ply_rating,"
+                        "load_index=excluded.load_index,speed_rating=excluded.speed_rating,"
+                        "batch_or_mfg_date=excluded.batch_or_mfg_date,serial_no=excluded.serial_no,"
+                        "price_basis=excluded.price_basis,warranty_duration=excluded.warranty_duration,"
+                        "warranty_notes=excluded.warranty_notes,image_path=excluded.image_path,"
+                        "supplier_name=excluded.supplier_name,notes=excluded.notes",
                         (
                             tyre_id, cleaned["manufacturer"], cleaned["model"], cleaned["tyre_size"],
                             cleaned["width"], cleaned["aspect_ratio"], cleaned["rim_diameter"],
                             cleaned["vehicle_category"], cleaned["tube_type"], cleaned["position"],
+                            cleaned["ply_rating"], cleaned["load_index"], cleaned["speed_rating"],
+                            cleaned["batch_or_mfg_date"], cleaned["serial_no"], cleaned["price_basis"],
+                            cleaned["warranty_duration"], cleaned["warranty_notes"], image_path,
                             cleaned["supplier_name"], cleaned["notes"],
                         ),
                     )
@@ -2008,11 +2162,14 @@ def tyre_form(tyre_id: int | None = None):
                     )
                     new_id = int(cur.lastrowid)
                     conn.execute(
-                        "INSERT INTO tyre_profiles(part_id,manufacturer,model,tyre_size,width,aspect_ratio,rim_diameter,vehicle_category,tube_type,position,supplier_name,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "INSERT INTO tyre_profiles(part_id,manufacturer,model,tyre_size,width,aspect_ratio,rim_diameter,vehicle_category,tube_type,position,ply_rating,load_index,speed_rating,batch_or_mfg_date,serial_no,price_basis,warranty_duration,warranty_notes,image_path,supplier_name,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             new_id, cleaned["manufacturer"], cleaned["model"], cleaned["tyre_size"],
                             cleaned["width"], cleaned["aspect_ratio"], cleaned["rim_diameter"],
                             cleaned["vehicle_category"], cleaned["tube_type"], cleaned["position"],
+                            cleaned["ply_rating"], cleaned["load_index"], cleaned["speed_rating"],
+                            cleaned["batch_or_mfg_date"], cleaned["serial_no"], cleaned["price_basis"],
+                            cleaned["warranty_duration"], cleaned["warranty_notes"], image_path,
                             cleaned["supplier_name"], cleaned["notes"],
                         ),
                     )
@@ -2042,11 +2199,14 @@ def quick_create_tyre():
             )
             tyre_id = int(cur.lastrowid)
             conn.execute(
-                "INSERT INTO tyre_profiles(part_id,manufacturer,model,tyre_size,width,aspect_ratio,rim_diameter,vehicle_category,tube_type,position,supplier_name,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO tyre_profiles(part_id,manufacturer,model,tyre_size,width,aspect_ratio,rim_diameter,vehicle_category,tube_type,position,ply_rating,load_index,speed_rating,batch_or_mfg_date,serial_no,price_basis,warranty_duration,warranty_notes,image_path,supplier_name,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     tyre_id, cleaned["manufacturer"], cleaned["model"], cleaned["tyre_size"],
                     cleaned["width"], cleaned["aspect_ratio"], cleaned["rim_diameter"],
                     cleaned["vehicle_category"], cleaned["tube_type"], cleaned["position"],
+                    cleaned["ply_rating"], cleaned["load_index"], cleaned["speed_rating"],
+                    cleaned["batch_or_mfg_date"], cleaned["serial_no"], cleaned["price_basis"],
+                    cleaned["warranty_duration"], cleaned["warranty_notes"], "",
                     cleaned["supplier_name"], cleaned["notes"],
                 ),
             )
@@ -2065,6 +2225,73 @@ def quick_create_tyre():
         }), 201
     except (ValueError, sqlite3.IntegrityError) as exc:
         return jsonify({"error": str(exc)}), 400
+
+
+@app.route("/tyres/fitments", methods=["GET", "POST"])
+def tyre_fitments_list():
+    if request.method == "POST":
+        try:
+            vehicle_reg = validate_vehicle_number(request.form.get("vehicle_reg", ""), required=True)
+            customer_name = validate_label(request.form.get("customer_name", ""), "Customer name", max_length=80)
+            part_id_raw = request.form.get("part_id", "").strip()
+            part_id = int(part_id_raw) if part_id_raw else None
+            tyre_brand = str(request.form.get("tyre_brand", "") or "").strip()[:50]
+            tyre_model = str(request.form.get("tyre_model", "") or "").strip()[:60]
+            tyre_size = str(request.form.get("tyre_size", "") or "").strip().upper()[:40]
+            position = str(request.form.get("position", "Rear") or "Rear").strip()
+            if position not in ALLOWED_TYRE_POSITIONS:
+                raise ValueError("Select a valid tyre position (Front, Rear, or Both).")
+            fitting_date = validate_iso_date(request.form.get("fitting_date", ""), "Fitting date", default_today=True)
+            serial_no = str(request.form.get("serial_no", "") or "").strip()[:60]
+            warranty_duration = str(request.form.get("warranty_duration", "") or "").strip()[:40]
+            warranty_notes = str(request.form.get("warranty_notes", "") or "").strip()[:240]
+            notes = str(request.form.get("notes", "") or "").strip()[:400]
+
+            with db_conn() as conn:
+                vehicle_id = None
+                customer_id = None
+                v_row = conn.execute(
+                    "SELECT v.id, v.customer_id, c.name AS customer_name "
+                    "FROM vehicles v LEFT JOIN customers c ON c.id=v.customer_id "
+                    "WHERE UPPER(v.registration_no)=UPPER(?) LIMIT 1",
+                    (vehicle_reg,),
+                ).fetchone()
+                if v_row:
+                    vehicle_id = v_row["id"]
+                    customer_id = v_row["customer_id"]
+                    if not customer_name and v_row["customer_name"]:
+                        customer_name = v_row["customer_name"]
+                if part_id:
+                    t_row = _fetch_tyre(conn, part_id)
+                    if t_row:
+                        tyre_brand = tyre_brand or (t_row["brand"] or "")
+                        tyre_model = tyre_model or (t_row["model"] or t_row["name"] or "")
+                        tyre_size = tyre_size or (t_row["tyre_size"] or "")
+                        warranty_duration = warranty_duration or (t_row["warranty_duration"] or "")
+                        warranty_notes = warranty_notes or (t_row["warranty_notes"] or "")
+                conn.execute(
+                    "INSERT INTO tyre_fitments(vehicle_id,vehicle_reg,customer_id,customer_name,part_id,tyre_brand,tyre_model,tyre_size,position,fitting_date,serial_no,warranty_duration,warranty_notes,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (vehicle_id, vehicle_reg, customer_id, customer_name, part_id, tyre_brand, tyre_model, tyre_size, position, fitting_date, serial_no, warranty_duration, warranty_notes, notes, now_text()),
+                )
+            flash(f"Tyre fitment recorded for vehicle {vehicle_reg}.", "success")
+            return redirect(url_for("tyre_fitments_list"))
+        except (ValueError, sqlite3.Error) as exc:
+            flash(str(exc), "error")
+
+    q = request.args.get("q", "").strip()
+    with db_conn() as conn:
+        sql = "SELECT * FROM tyre_fitments"
+        params: list[Any] = []
+        if q:
+            sql += " WHERE vehicle_reg LIKE ? OR customer_name LIKE ? OR tyre_brand LIKE ? OR tyre_model LIKE ? OR tyre_size LIKE ? OR serial_no LIKE ?"
+            params.extend([f"%{q}%"] * 6)
+        sql += " ORDER BY fitting_date DESC, id DESC LIMIT 200"
+        fitments = conn.execute(sql, params).fetchall()
+        tyres = conn.execute(
+            "SELECT p.id, p.part_no, p.brand, p.name, tp.model, tp.tyre_size, tp.warranty_duration "
+            "FROM parts p LEFT JOIN tyre_profiles tp ON tp.part_id=p.id WHERE p.item_kind='tyre' ORDER BY p.brand, p.name"
+        ).fetchall()
+    return render_template("tyre_fitments.html", fitments=fitments, tyres=tyres, q=q)
 
 
 @app.get("/tyres/purchases")
@@ -2163,9 +2390,34 @@ def tyre_reports():
             "SELECT p.*, tp.model, tp.tyre_size, tp.tube_type FROM parts p "
             "LEFT JOIN tyre_profiles tp ON tp.part_id=p.id WHERE p.item_kind='tyre' ORDER BY p.brand, p.name"
         ).fetchall()
+        low_stock_rows = [r for r in stock_rows if float(r["qty"]) <= float(r["min_qty"])]
+        out_of_stock_rows = [r for r in stock_rows if float(r["qty"]) <= 0]
+        daily_sales = conn.execute(
+            "SELECT s.sale_date, COUNT(DISTINCT s.id) AS bill_count, COALESCE(SUM(si.qty),0) AS units, COALESCE(SUM(si.amount),0) AS total "
+            "FROM sale_items si JOIN sales s ON s.id=si.sale_id JOIN parts p ON p.id=si.part_id "
+            "WHERE p.item_kind='tyre' AND s.sale_date BETWEEN ? AND ? "
+            "GROUP BY s.sale_date ORDER BY s.sale_date DESC",
+            (start, end),
+        ).fetchall()
+        brand_sales = conn.execute(
+            "SELECT COALESCE(NULLIF(p.brand,''), p.name) AS brand_name, COALESCE(SUM(si.qty),0) AS units, COALESCE(SUM(si.amount),0) AS total "
+            "FROM sale_items si JOIN sales s ON s.id=si.sale_id JOIN parts p ON p.id=si.part_id "
+            "WHERE p.item_kind='tyre' AND s.sale_date BETWEEN ? AND ? "
+            "GROUP BY brand_name ORDER BY total DESC, units DESC",
+            (start, end),
+        ).fetchall()
+        size_sales = conn.execute(
+            "SELECT COALESCE(NULLIF(tp.tyre_size,''), 'Unspecified') AS size_name, COALESCE(SUM(si.qty),0) AS units, COALESCE(SUM(si.amount),0) AS total "
+            "FROM sale_items si JOIN sales s ON s.id=si.sale_id JOIN parts p ON p.id=si.part_id "
+            "LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+            "WHERE p.item_kind='tyre' AND s.sale_date BETWEEN ? AND ? "
+            "GROUP BY size_name ORDER BY total DESC, units DESC",
+            (start, end),
+        ).fetchall()
         stock_summary = conn.execute(
             "SELECT COUNT(*) n, COALESCE(SUM(qty*purchase_price),0) v, "
-            "COALESCE(SUM(CASE WHEN qty<=min_qty THEN 1 ELSE 0 END),0) low "
+            "COALESCE(SUM(CASE WHEN qty<=min_qty THEN 1 ELSE 0 END),0) low, "
+            "COALESCE(SUM(CASE WHEN qty<=0 THEN 1 ELSE 0 END),0) out_cnt "
             "FROM parts WHERE item_kind='tyre'"
         ).fetchone()
     return render_template(
@@ -2178,7 +2430,44 @@ def tyre_reports():
         sales_rows=sales_rows,
         purchase_rows=purchase_rows,
         stock_rows=stock_rows,
+        low_stock_rows=low_stock_rows,
+        out_of_stock_rows=out_of_stock_rows,
+        daily_sales=daily_sales,
+        brand_sales=brand_sales,
+        size_sales=size_sales,
         stock_summary=stock_summary,
+    )
+
+
+@app.get("/export/tyre-reports.csv")
+def export_tyre_reports():
+    default_start = date.today().replace(day=1).isoformat()
+    default_end = date.today().isoformat()
+    try:
+        start = validate_iso_date(request.args.get("from", default_start), "From date")
+        end = validate_iso_date(request.args.get("to", default_end), "To date")
+        if start > end:
+            start, end = default_start, default_end
+    except ValueError:
+        start, end = default_start, default_end
+    with db_conn() as conn:
+        rows = conn.execute(
+            "SELECT s.sale_date, s.invoice_no, s.customer_name, p.part_no, p.brand, tp.model, tp.tyre_size, si.qty, si.rate, si.amount "
+            "FROM sale_items si JOIN sales s ON s.id=si.sale_id JOIN parts p ON p.id=si.part_id "
+            "LEFT JOIN tyre_profiles tp ON tp.part_id=p.id "
+            "WHERE p.item_kind='tyre' AND s.sale_date BETWEEN ? AND ? "
+            "ORDER BY s.sale_date DESC, s.id DESC",
+            (start, end),
+        ).fetchall()
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow(["Date", "Invoice No", "Customer", "Tyre Code", "Brand", "Model", "Size", "Qty", "Rate", "Amount"])
+    for row in rows:
+        writer.writerow([csv_safe(v) for v in row])
+    return Response(
+        "\ufeff" + output.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=SwarnaGowri_Tyre_Sales_{start}_to_{end}.csv"},
     )
 
 

@@ -11,7 +11,7 @@
   <a class="btn btn-outline" href="{{ url_for('tyre_purchases_list') }}">← Back to tyre purchases</a>
 </div>
 
-<form method="post" class="stack-form" data-line-form{% if purchase %} data-confirm-edit="Save changes to tyre purchase {{ purchase.purchase_no }}? Stock will be recalculated."{% endif %}>
+<form method="post" class="stack-form" data-line-form data-quick-create-url="{{ url_for('quick_create_tyre') }}"{% if purchase %} data-confirm-edit="Save changes to tyre purchase {{ purchase.purchase_no }}? Stock will be recalculated."{% endif %}>
   <div class="panel form-panel">
     <h2>Supplier details</h2>
     <div class="form-grid three">
@@ -19,7 +19,14 @@
       <label>Supplier mobile <input name="supplier_phone" type="tel" inputmode="numeric" maxlength="13" pattern="(?:\+91)?[6-9][0-9]{9}" title="Enter a valid 10-digit Indian mobile number, optionally prefixed with +91" value="{{ purchase.supplier_phone if purchase else '' }}" placeholder="10-digit mobile number"></label>
       <label>Supplier invoice number <input name="supplier_invoice_no" maxlength="60" value="{{ purchase.supplier_invoice_no if purchase else '' }}" placeholder="Supplier bill reference"></label>
       <label>Purchase date <input type="date" name="purchase_date" value="{{ purchase.purchase_date if purchase else today }}" required></label>
-      <label class="span-2">Notes <input name="notes" maxlength="500" value="{{ purchase.notes if purchase else '' }}" placeholder="Optional notes"></label>
+      <label>Supplier GSTIN (optional) <input name="supplier_gstin" maxlength="15" pattern="[0-9A-Za-z]{15}" value="{{ purchase.supplier_gstin if purchase else '' }}" placeholder="e.g. 29ABCDE1234F1Z5"></label>
+      <label>Supplier state <select name="supplier_state">
+          <option value="">Same as shop ({{ shop_state }})</option>
+          {% for st in indian_states %}
+          <option value="{{ st }}" {% if purchase and purchase.supplier_state == st %}selected{% endif %}>{{ st }}</option>
+          {% endfor %}
+        </select></label>
+      <label class="span-3">Notes <input name="notes" maxlength="500" value="{{ purchase.notes if purchase else '' }}" placeholder="Optional notes"></label>
     </div>
   </div>
 
@@ -27,10 +34,11 @@
     <div class="panel-heading">
       <div>
         <h2>Tyres received</h2>
-        <p>Select existing tyres or add a new tyre without leaving this page.</p>
+        <p>Select existing tyres or quick-add a new tyre without leaving this page.</p>
       </div>
       <div class="panel-actions">
-        <a class="btn btn-outline btn-small" href="{{ url_for('tyre_form') }}">＋ New tyre in master</a>
+        <input type="search" placeholder="Filter tyres..." data-filter-select="#purchase-rows" style="max-width:190px">
+        <button class="btn btn-outline btn-small" type="button" data-open-quick-part>＋ Quick-add tyre</button>
         <button class="btn btn-outline btn-small" type="button" data-add-row="purchase">＋ Add tyre row</button>
       </div>
     </div>
@@ -38,10 +46,12 @@
       <table class="entry-table">
         <thead>
           <tr>
-            <th style="min-width:260px">Tyre</th>
+            <th style="min-width:240px">Tyre</th>
             <th>Available</th>
             <th>Qty received</th>
             <th>Purchase rate (₹)</th>
+            <th>Pur. GST %</th>
+            <th>Pur. HSN</th>
             <th>Amount</th>
             <th></th>
           </tr>
@@ -55,10 +65,13 @@
               {% for p in parts %}
               <option value="{{ p.id }}" data-stock="{{ p.qty }}" data-rate="{{ p.purchase_price }}" data-gst="{{ p.gst_rate or 0 }}" {% if p.id == item.part_id %}selected{% endif %}>[Tyre] {{ p.brand or p.name }} {{ p.model or '' }} {{ p.tyre_size or '' }} ({{ p.part_no }})</option>
               {% endfor %}
+              <option value="__create__">＋ Create a new tyre…</option>
             </select></td>
             <td class="available-cell">—</td>
             <td><input name="qty" type="number" min="1" max="999999" step="1" value="{{ item.qty|int }}" required inputmode="numeric" aria-label="Quantity received"></td>
             <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="{{ '%.2f'|format(item.rate) }}" data-edited="1" required inputmode="decimal" aria-label="Purchase rate"></td>
+            <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="0.01" value="{{ '%.2f'|format(item.purchase_gst_rate if item.purchase_gst_rate is defined else 0) }}" style="max-width:75px" aria-label="Purchase GST %"></td>
+            <td><input name="purchase_hsn" maxlength="12" value="{{ item.purchase_hsn if item.purchase_hsn is defined else '' }}" style="max-width:95px" placeholder="HSN"></td>
             <td class="line-total">₹{{ '%.2f'|format(item.amount) }}</td>
             <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
           </tr>
@@ -70,10 +83,13 @@
               {% for p in parts %}
               <option value="{{ p.id }}" data-stock="{{ p.qty }}" data-rate="{{ p.purchase_price }}" data-gst="{{ p.gst_rate or 0 }}">[Tyre] {{ p.brand or p.name }} {{ p.model or '' }} {{ p.tyre_size or '' }} ({{ p.part_no }})</option>
               {% endfor %}
+              <option value="__create__">＋ Create a new tyre…</option>
             </select></td>
             <td class="available-cell">—</td>
             <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity received"></td>
             <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Purchase rate"></td>
+            <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="0.01" value="0" style="max-width:75px" aria-label="Purchase GST %"></td>
+            <td><input name="purchase_hsn" maxlength="12" value="" style="max-width:95px" placeholder="HSN"></td>
             <td class="line-total">₹0.00</td>
             <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
           </tr>
@@ -105,12 +121,53 @@
       {% for p in parts %}
       <option value="{{ p.id }}" data-stock="{{ p.qty }}" data-rate="{{ p.purchase_price }}" data-gst="{{ p.gst_rate or 0 }}">[Tyre] {{ p.brand or p.name }} {{ p.model or '' }} {{ p.tyre_size or '' }} ({{ p.part_no }})</option>
       {% endfor %}
+      <option value="__create__">＋ Create a new tyre…</option>
     </select></td>
     <td class="available-cell">—</td>
     <td><input name="qty" type="number" min="1" max="999999" step="1" value="1" required inputmode="numeric" aria-label="Quantity received"></td>
     <td><input name="rate" type="number" min="0" max="100000000" step="0.01" value="0" required inputmode="decimal" aria-label="Purchase rate"></td>
+    <td><input name="purchase_gst_rate" type="number" min="0" max="100" step="0.01" value="0" style="max-width:75px" aria-label="Purchase GST %"></td>
+    <td><input name="purchase_hsn" maxlength="12" value="" style="max-width:95px" placeholder="HSN"></td>
     <td class="line-total">₹0.00</td>
     <td><button class="icon-button" type="button" data-remove-row aria-label="Remove row">×</button></td>
   </tr>
 </template>
+<div class="modal-backdrop" data-quick-part-modal hidden>
+  <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="quick-part-title">
+    <div class="modal-heading">
+      <div>
+        <p class="eyebrow">ADD TO TYRE INVENTORY</p>
+        <h2 id="quick-part-title">Create a new tyre</h2>
+        <p class="muted">The new tyre will be added to this purchase automatically.</p>
+      </div><button type="button" class="modal-close" data-close-quick-part aria-label="Close">×</button>
+    </div>
+    <form id="quick-part-form" data-url="{{ url_for('quick_create_tyre') }}">
+      <div class="form-grid two">
+        <label>Tyre product code <input name="part_no" required maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\/\-]{1,31}" placeholder="e.g. TYR-MRF-909012"></label>
+        <label>Brand <input name="brand" required maxlength="50" data-label-field placeholder="e.g. MRF / CEAT"></label>
+        <label>Model <input name="model" maxlength="60" placeholder="e.g. Nylogrip Zapper"></label>
+        <label>Tyre size <input name="tyre_size" required maxlength="40" placeholder="e.g. 90/90-12"></label>
+        <label>Tube / Tubeless <select name="tube_type">
+            <option value="Tubeless">Tubeless</option>
+            <option value="Tube">Tube</option>
+            <option value="Tube / Tubeless">Tube / Tubeless</option>
+          </select></label>
+        <label>Vehicle category <input name="vehicle_category" maxlength="40" placeholder="e.g. Scooter / Motorcycle"></label>
+        <label>Purchase rate (₹) <input name="purchase_price" type="number" min="0" max="100000000" step="0.01" value="0" required></label>
+        <label>Selling price (₹) <input name="sale_price" type="number" min="0" max="100000000" step="0.01" value="0" required></label>
+        <label>Tax classification <select name="tax_classification">
+            {% for tc in tax_classifications %}
+            <option value="{{ tc }}" {% if tc == 'Taxable' %}selected{% endif %}>{{ tc }}</option>
+            {% endfor %}
+          </select></label>
+        <label>GST percentage (%) <input name="gst_rate" type="number" min="0" max="100" step="0.01" value="0" list="gst-rate-options" placeholder="0, 5, 12, 18, 28"></label>
+        <label>HSN code (optional) <input name="hsn_code" maxlength="12" pattern="[A-Za-z0-9]{2,12}" placeholder="e.g. 40114010"></label>
+      </div>
+      <datalist id="gst-rate-options">{% for r in gst_rates %}<option value="{{ '%g'|format(r) }}">{% endfor %}</datalist>
+      <p class="field-help modal-help">Enter the received quantity in the purchase row after creating the tyre. Stock increases only when you save this purchase.</p>
+      <p class="modal-status" data-quick-part-status role="status" aria-live="polite"></p>
+      <div class="form-actions"><button type="button" class="btn btn-outline" data-close-quick-part>Cancel</button><button type="submit" class="btn btn-primary">Create &amp; add to purchase</button></div>
+    </form>
+  </section>
+</div>
 {% endblock %}

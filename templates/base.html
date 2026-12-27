@@ -53,6 +53,8 @@
           href="{{ url_for('tyre_sales_list') }}"><span>₹</span> Tyre Sales</a>
         <a class="nav-link {% if request.endpoint == 'tyre_stock_movements' %}active{% endif %}"
           href="{{ url_for('tyre_stock_movements') }}"><span>↔</span> Tyre Stock Movement</a>
+        <a class="nav-link {% if request.endpoint == 'tyre_fitments_list' %}active{% endif %}"
+          href="{{ url_for('tyre_fitments_list') }}"><span>⊕</span> Tyre Fitments</a>
         <a class="nav-link {% if request.endpoint == 'tyre_reports' %}active{% endif %}"
           href="{{ url_for('tyre_reports') }}"><span>▥</span> Tyre Reports</a>
         <div class="nav-label">ANALYSIS</div>

@@ -61,6 +61,7 @@ def ensure_data_layout(data_root: Path | None = None, create_dirs: bool = True) 
         logs_dir = root / "logs"
         upi_qr_dir = root / "upi_qr_images"
         job_cards_dir = root / "job_cards"
+        tyre_images_dir = root / "tyre_images"
     else:
         # Local non-Windows development layout stays compatible with existing repo folders
         repo_root = Path(__file__).resolve().parent.parent
@@ -74,9 +75,10 @@ def ensure_data_layout(data_root: Path | None = None, create_dirs: bool = True) 
         logs_dir = root / "logs"
         upi_qr_dir = root / "upi_qr_images"
         job_cards_dir = root / "job_cards"
+        tyre_images_dir = root / "tyre_images"
 
     if create_dirs:
-        for d in (db_dir, backups_root, backups_dir, invoices_dir, sales_invoices_dir, service_invoices_dir, exports_dir, logs_dir, upi_qr_dir, job_cards_dir):
+        for d in (db_dir, backups_root, backups_dir, invoices_dir, sales_invoices_dir, service_invoices_dir, exports_dir, logs_dir, upi_qr_dir, job_cards_dir, tyre_images_dir):
             d.mkdir(parents=True, exist_ok=True)
 
     return {
@@ -92,6 +94,7 @@ def ensure_data_layout(data_root: Path | None = None, create_dirs: bool = True) 
         "logs_dir": logs_dir,
         "upi_qr_dir": upi_qr_dir,
         "job_cards_dir": job_cards_dir,
+        "tyre_images_dir": tyre_images_dir,
     }
 
 
