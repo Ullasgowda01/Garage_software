@@ -128,7 +128,17 @@
         {% else %}
         <div><span>Subtotal</span><b>₹{{ '%.2f'|format(bill.subtotal) }}</b></div>
         {% endif %}
-        <div><span>Discount</span><b>₹{{ '%.2f'|format(bill.discount) }}</b></div>
+        <div><span>Discount{% if bill.discount_mode == 'percent' %} ({{ '%g'|format(bill.discount_value) }}%){% endif %}</span><b>₹{{ '%.2f'|format(bill.discount) }}</b></div>
+        {% if bill.is_gst_bill %}
+        <div><span>Taxable Value ({{ bill.gst_price_basis or 'exclusive' }})</span><b>₹{{ '%.2f'|format(bill.taxable_total) }}</b></div>
+        {% if bill.cgst_total > 0 or bill.sgst_total > 0 %}
+        <div><span>CGST</span><b>₹{{ '%.2f'|format(bill.cgst_total) }}</b></div>
+        <div><span>SGST / UTGST</span><b>₹{{ '%.2f'|format(bill.sgst_total) }}</b></div>
+        {% endif %}
+        {% if bill.igst_total > 0 %}
+        <div><span>IGST ({{ bill.place_of_supply }})</span><b>₹{{ '%.2f'|format(bill.igst_total) }}</b></div>
+        {% endif %}
+        {% endif %}
         <div><span>Advance</span><b>₹{{ '%.2f'|format(bill.advance) }}</b></div>
         <div class="invoice-grand"><span>{{ 'Estimated Total' if kind=='service' else 'Total Amount' }}</span><b>₹{{ '%.2f'|format(bill.total) }}</b></div>
         <div class="invoice-due"><span>Balance Due</span><b>₹{{ '%.2f'|format([bill.total-bill.advance,0]|max) }}</b></div>

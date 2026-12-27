@@ -24,6 +24,7 @@ from invoice_pdf import generate_invoice_pdf, invoice_pdf_filename
 from owner_auth import generate_recovery_code, hash_pin, verify_pin, verify_recovery_code
 from revision_formatter import format_revision_for_display, values_equal
 from secrets_store import clear_all_whatsapp_secrets, get_keyring_status, get_secret, set_secret
+from tax_engine import INDIAN_STATES_AND_UTS, UNION_TERRITORIES_UTGST, calculate_invoice_taxes
 from upi_service import compute_outstanding_amount, generate_upi_qr_for_invoice, validate_upi_id
 from version import APP_VERSION, SCHEMA_VERSION
 from whatsapp_service import (
@@ -439,6 +440,64 @@ def validate_hsn_code(value: Any) -> str:
     return text
 
 
+def validate_gstin(value: Any) -> str:
+    text = re.sub(r"\s+", "", str(value or "").strip().upper())
+    if not text:
+        return ""
+    if not re.fullmatch(r"[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", text):
+        raise ValueError("Enter a valid 15-character Indian GSTIN (e.g. 29ABCDE1234F1Z5).")
+    return text
+
+
+def validate_indian_state(value: Any, label: str = "State", required: bool = False) -> str:
+    text = str(value or "").strip()
+    if not text:
+        if required:
+            raise ValueError(f"{label} is required.")
+        return ""
+    for st in INDIAN_STATES_AND_UTS:
+        if st.lower() == text.lower():
+            return st
+    raise ValueError(f"Select a valid Indian state or union territory for {label.lower()}.")
+
+
+def _extract_discount_and_gst_params(form: Any, default_is_gst: bool = False, default_basis: str | None = None, default_pos: str | None = None) -> dict[str, Any]:
+    raw_gst = form.get("is_gst_bill")
+    if raw_gst is None:
+        is_gst_bill = default_is_gst
+    else:
+        is_gst_bill = str(raw_gst).strip().lower() in ("1", "true", "gst", "yes", "on")
+
+    price_basis = (form.get("gst_price_basis") or default_basis or get_setting("gst_price_basis", "exclusive")).strip().lower()
+    if price_basis not in ("exclusive", "inclusive"):
+        price_basis = "exclusive"
+
+    shop_state = get_setting("shop_state", "Karnataka").strip()
+    pos_raw = (form.get("place_of_supply") or default_pos or shop_state).strip()
+    place_of_supply = validate_indian_state(pos_raw, "Place of supply", required=is_gst_bill) if pos_raw else ""
+    if is_gst_bill:
+        if not shop_state:
+            raise ValueError("Configure your Shop State in Shop & Backup Settings before creating a GST invoice.")
+        if not place_of_supply:
+            raise ValueError("Select a Place of Supply state before creating a GST invoice.")
+
+    discount_mode = (form.get("discount_mode") or "amount").strip().lower()
+    if discount_mode not in ("amount", "percent"):
+        raise ValueError("Select a valid discount mode (Fixed Amount or Percentage).")
+    raw_disc_val = form.get("discount_value")
+    if raw_disc_val is None or str(raw_disc_val).strip() == "":
+        raw_disc_val = form.get("discount", "0")
+    discount_value = amount_value(raw_disc_val, "Discount")
+    return {
+        "is_gst_bill": is_gst_bill,
+        "price_basis": price_basis,
+        "shop_state": shop_state,
+        "place_of_supply": place_of_supply,
+        "discount_mode": discount_mode,
+        "discount_value": discount_value,
+    }
+
+
 def get_configured_gst_rates() -> list[float]:
     raw = get_setting("gst_rates_list", "0, 5, 12, 18, 28")
     rates: set[float] = set()
@@ -526,6 +585,42 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN payment_reference TEXT NOT NULL DEFAULT ''")
             if "payment_recorded_at" not in p_cols:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN payment_recorded_at TEXT NOT NULL DEFAULT ''")
+            if "is_gst_bill" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN is_gst_bill INTEGER NOT NULL DEFAULT 0")
+            if "gst_price_basis" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN gst_price_basis TEXT NOT NULL DEFAULT 'exclusive'")
+            if "shop_state" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN shop_state TEXT NOT NULL DEFAULT ''")
+            if "place_of_supply" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN place_of_supply TEXT NOT NULL DEFAULT ''")
+            if "discount_mode" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN discount_mode TEXT NOT NULL DEFAULT 'amount'")
+            if "discount_value" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN discount_value REAL NOT NULL DEFAULT 0")
+            if "taxable_total" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN taxable_total REAL NOT NULL DEFAULT 0")
+            if "cgst_total" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN cgst_total REAL NOT NULL DEFAULT 0")
+            if "sgst_total" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN sgst_total REAL NOT NULL DEFAULT 0")
+            if "igst_total" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN igst_total REAL NOT NULL DEFAULT 0")
+            if "tax_total" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN tax_total REAL NOT NULL DEFAULT 0")
+        for line_tbl in ("sale_items", "service_items"):
+            l_cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({line_tbl})").fetchall()}
+            if "discount_alloc" not in l_cols:
+                conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN discount_alloc REAL NOT NULL DEFAULT 0")
+            if "taxable_value" not in l_cols:
+                conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN taxable_value REAL NOT NULL DEFAULT 0")
+            if "cgst_amount" not in l_cols:
+                conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN cgst_amount REAL NOT NULL DEFAULT 0")
+            if "sgst_amount" not in l_cols:
+                conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN sgst_amount REAL NOT NULL DEFAULT 0")
+            if "igst_amount" not in l_cols:
+                conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN igst_amount REAL NOT NULL DEFAULT 0")
+            if "line_total" not in l_cols:
+                conn.execute(f"ALTER TABLE {line_tbl} ADD COLUMN line_total REAL NOT NULL DEFAULT 0")
 
         # Existing populated databases should not be blocked by first-time setup wizard
         has_existing_data = (
@@ -558,6 +653,10 @@ def init_db() -> None:
             "upi_business_display_name": "",
             "upi_static_qr_filename": "",
             "gst_rates_list": "0, 5, 12, 18, 28",
+            "gst_registered": "0",
+            "gstin": "",
+            "shop_state": "Karnataka",
+            "gst_price_basis": "exclusive",
             "setup_completed": "1" if has_existing_data else "0",
             "owner_pin_hash": "",
             "owner_recovery_hash": "",
@@ -669,6 +768,10 @@ def inject_shop_details():
         "owner_unlocked": bool(session.get("owner_unlocked")),
         "gst_rates": get_configured_gst_rates(),
         "tax_classifications": ALLOWED_TAX_CLASSIFICATIONS,
+        "indian_states": INDIAN_STATES_AND_UTS,
+        "shop_state": get_setting("shop_state", "Karnataka"),
+        "gst_price_basis": get_setting("gst_price_basis", "exclusive"),
+        "gst_registered": get_setting("gst_registered", "0") == "1",
     }
 
 
@@ -1852,28 +1955,17 @@ def _sale_new_impl(channel: str = "general"):
             customer_name = validate_person_name(request.form.get("customer_name", ""), "Customer name")
             customer_phone = validate_mobile(request.form.get("customer_phone", ""), "Customer mobile")
             customer_address = request.form.get("customer_address", "").strip()[:300]
-            discount = amount_value(request.form.get("discount"), "Discount")
             advance = amount_value(request.form.get("advance"), "Advance")
             sale_date = validate_iso_date(request.form.get("sale_date", ""), "Invoice date", default_today=True)
             payment_mode = validate_payment_mode(request.form.get("payment_mode", "Cash"))
             notes = request.form.get("notes", "").strip()[:500]
             if any(r <= 0 for _, _, r in rows):
                 raise ValueError("Selling rate must be greater than ₹0.")
-            subtotal = round(sum(q * r for _, q, r in rows), 2)
-            if discount > subtotal:
-                raise ValueError("Discount cannot be greater than the bill subtotal.")
-            total = round(max(0, subtotal - discount), 2)
-            if advance > total:
-                raise ValueError("Advance received cannot be greater than the final bill total.")
+            tax_params = _extract_discount_and_gst_params(request.form, default_is_gst=False)
             invoice_no = next_number("SAL", "sales", "invoice_no")
             whatsapp_consent = request.form.get("whatsapp_consent") == "1"
             with db_conn() as conn:
-                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
-                cur = conn.execute(
-                    "INSERT INTO sales(invoice_no,sale_date,customer_id,customer_name,customer_phone,customer_address,subtotal,discount,advance,total,payment_mode,sale_channel,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (invoice_no, sale_date, customer_id, customer_name, customer_phone, customer_address, subtotal, discount, advance, total, payment_mode, channel, notes, now_text()),
-                )
-                sale_id = int(cur.lastrowid)
+                line_inputs = []
                 for part_id, qty, rate in rows:
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
@@ -1881,11 +1973,59 @@ def _sale_new_impl(channel: str = "general"):
                     before = float(part["qty"])
                     if qty > before:
                         raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
+                    line_inputs.append({
+                        "part": part,
+                        "part_id": part_id,
+                        "qty": qty,
+                        "rate": rate,
+                        "gst_rate": float(part["gst_rate"] or 0),
+                        "hsn_code": part["hsn_code"] or "",
+                        "tax_classification": part["tax_classification"] or "Taxable",
+                    })
+                tax_res = calculate_invoice_taxes(
+                    line_inputs,
+                    is_gst_bill=tax_params["is_gst_bill"],
+                    price_basis=tax_params["price_basis"],
+                    shop_state=tax_params["shop_state"],
+                    place_of_supply=tax_params["place_of_supply"],
+                    discount_mode=tax_params["discount_mode"],
+                    discount_value=tax_params["discount_value"],
+                    advance=advance,
+                )
+                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
+                cur = conn.execute(
+                    "INSERT INTO sales(invoice_no,sale_date,customer_id,customer_name,customer_phone,customer_address,"
+                    "subtotal,discount,advance,total,payment_mode,sale_channel,notes,"
+                    "is_gst_bill,gst_price_basis,shop_state,place_of_supply,discount_mode,discount_value,"
+                    "taxable_total,cgst_total,sgst_total,igst_total,tax_total,created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        invoice_no, sale_date, customer_id, customer_name, customer_phone, customer_address,
+                        tax_res["subtotal"], tax_res["discount_amount"], tax_res["advance"], tax_res["total"],
+                        payment_mode, channel, notes,
+                        tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
+                        tax_res["discount_mode"], tax_res["discount_value"],
+                        tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        now_text(),
+                    ),
+                )
+                sale_id = int(cur.lastrowid)
+                for ln in tax_res["lines"]:
+                    part = ln["part"]
+                    part_id = ln["part_id"]
+                    qty = ln["qty"]
+                    rate = ln["rate"]
+                    before = float(part["qty"])
                     after = round(before - qty, 3)
-                    amount = round(qty * rate, 2)
                     conn.execute(
-                        "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (sale_id, part_id, part["part_no"], part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
+                        "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,"
+                        "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            sale_id, part_id, part["part_no"], part["name"], qty, rate, ln["gross_amount"],
+                            ln["gst_rate"], ln["hsn_code"], ln["tax_classification"],
+                            ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
+                        ),
                     )
                     conn.execute("UPDATE parts SET qty=?,updated_at=? WHERE id=?", (after, now_text(), part_id))
                     record_stock_movement(conn, part_id, "SALE", invoice_no, -qty, before, after, "Sold to customer", sale_date)
@@ -1966,23 +2106,23 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
             customer_name = validate_person_name(request.form.get("customer_name", ""), "Customer name")
             customer_phone = validate_mobile(request.form.get("customer_phone", ""), "Customer mobile")
             customer_address = request.form.get("customer_address", "").strip()[:300]
-            discount = amount_value(request.form.get("discount"), "Discount")
             advance = amount_value(request.form.get("advance"), "Advance")
             sale_date = validate_iso_date(request.form.get("sale_date") or bill["sale_date"], "Invoice date")
             payment_mode = validate_payment_mode(request.form.get("payment_mode", "Cash"))
             notes = request.form.get("notes", "").strip()[:500]
             if any(r <= 0 for _, _, r in rows):
                 raise ValueError("Selling rate must be greater than ₹0.")
-            subtotal = round(sum(q * r for _, q, r in rows), 2)
-            if discount > subtotal:
-                raise ValueError("Discount cannot be greater than the bill subtotal.")
-            total = round(max(0, subtotal - discount), 2)
-            if advance > total:
-                raise ValueError("Advance received cannot be greater than the final bill total.")
+            tax_params = _extract_discount_and_gst_params(
+                request.form,
+                default_is_gst=bool(bill["is_gst_bill"]),
+                default_basis=bill["gst_price_basis"] or None,
+                default_pos=bill["place_of_supply"] or None,
+            )
             invoice_no = bill["invoice_no"]
 
             with db_conn() as conn:
                 old_items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
+                old_gst_by_part = {int(it["part_id"]): (float(it["gst_rate"] or 0), it["hsn_code"] or "", it["tax_classification"] or "Taxable") for it in old_items}
                 # 1. Reverse original stock impact
                 for old in old_items:
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (old["part_id"],)).fetchone()
@@ -1997,8 +2137,8 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                         f"Reversed for edit of {invoice_no}", sale_date,
                     )
 
-                # 2. Validate and apply new stock impact
-                conn.execute("DELETE FROM sale_items WHERE sale_id=?", (sale_id,))
+                # 2. Validate and calculate tax lines
+                line_inputs = []
                 for part_id, qty, rate in rows:
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
@@ -2006,11 +2146,53 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     before = float(part["qty"])
                     if qty > before:
                         raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
+                    # Preserve historical item GST rate if part was already on this invoice
+                    if part_id in old_gst_by_part:
+                        item_gst, item_hsn, item_tc = old_gst_by_part[part_id]
+                    else:
+                        item_gst = float(part["gst_rate"] or 0)
+                        item_hsn = part["hsn_code"] or ""
+                        item_tc = part["tax_classification"] or "Taxable"
+                    line_inputs.append({
+                        "part": part,
+                        "part_id": part_id,
+                        "qty": qty,
+                        "rate": rate,
+                        "gst_rate": item_gst,
+                        "hsn_code": item_hsn,
+                        "tax_classification": item_tc,
+                    })
+                tax_res = calculate_invoice_taxes(
+                    line_inputs,
+                    is_gst_bill=tax_params["is_gst_bill"],
+                    price_basis=tax_params["price_basis"],
+                    shop_state=tax_params["shop_state"],
+                    place_of_supply=tax_params["place_of_supply"],
+                    discount_mode=tax_params["discount_mode"],
+                    discount_value=tax_params["discount_value"],
+                    advance=advance,
+                )
+
+                conn.execute("DELETE FROM sale_items WHERE sale_id=?", (sale_id,))
+                for ln in tax_res["lines"]:
+                    part = ln["part"]
+                    part_id = ln["part_id"]
+                    qty = ln["qty"]
+                    rate = ln["rate"]
+                    cur_part = conn.execute("SELECT qty FROM parts WHERE id=?", (part_id,)).fetchone()
+                    before = float(cur_part["qty"])
+                    if qty > before:
+                        raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
                     after = round(before - qty, 3)
-                    amount = round(qty * rate, 2)
                     conn.execute(
-                        "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (sale_id, part_id, part["part_no"], part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
+                        "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,"
+                        "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            sale_id, part_id, part["part_no"], part["name"], qty, rate, ln["gross_amount"],
+                            ln["gst_rate"], ln["hsn_code"], ln["tax_classification"],
+                            ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
+                        ),
                     )
                     conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (after, now_text(), part_id))
                     record_stock_movement(conn, part_id, "SALE", invoice_no, -qty, before, after, f"Updated sales invoice {invoice_no}", sale_date)
@@ -2029,8 +2211,19 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     "total": float(bill["total"]),
                 }
                 conn.execute(
-                    "UPDATE sales SET sale_date=?,customer_id=?,customer_name=?,customer_phone=?,customer_address=?,subtotal=?,discount=?,advance=?,total=?,payment_mode=?,notes=?,updated_at=? WHERE id=?",
-                    (sale_date, customer_id, customer_name, customer_phone, customer_address, subtotal, discount, advance, total, payment_mode, notes, now_text(), sale_id),
+                    "UPDATE sales SET sale_date=?,customer_id=?,customer_name=?,customer_phone=?,customer_address=?,"
+                    "subtotal=?,discount=?,advance=?,total=?,payment_mode=?,notes=?,"
+                    "is_gst_bill=?,gst_price_basis=?,shop_state=?,place_of_supply=?,discount_mode=?,discount_value=?,"
+                    "taxable_total=?,cgst_total=?,sgst_total=?,igst_total=?,tax_total=?,updated_at=? WHERE id=?",
+                    (
+                        sale_date, customer_id, customer_name, customer_phone, customer_address,
+                        tax_res["subtotal"], tax_res["discount_amount"], tax_res["advance"], tax_res["total"],
+                        payment_mode, notes,
+                        tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
+                        tax_res["discount_mode"], tax_res["discount_value"],
+                        tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        now_text(), sale_id,
+                    ),
                 )
                 updated_bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
                 updated_items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
@@ -2040,14 +2233,14 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     "customer_address": customer_address,
                     "sale_date": sale_date,
                     "payment_mode": payment_mode,
-                    "discount": discount,
-                    "advance": advance,
+                    "discount": tax_res["discount_amount"],
+                    "advance": tax_res["advance"],
                     "notes": notes,
                     "items": [{"name": it["part_name_snapshot"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in updated_items],
-                    "total": total,
+                    "total": tax_res["total"],
                 }
                 prev_rev = get_revision_count(conn, "sales", sale_id)
-                rev_no = record_revision(conn, "sales", sale_id, invoice_no, old_snapshot, new_snapshot, float(bill["total"]), total)
+                rev_no = record_revision(conn, "sales", sale_id, invoice_no, old_snapshot, new_snapshot, float(bill["total"]), tax_res["total"])
 
             ensure_invoice_pdf("sales", updated_bill, updated_items, revision_count=rev_no)
             if rev_no > prev_rev:
@@ -2102,12 +2295,15 @@ def service_new():
             part_rows = parse_part_rows(request.form, prefix="part_") if request.form.getlist("part_part_id") and any(request.form.getlist("part_part_id")) else []
             labour_names = request.form.getlist("labour_name")
             labour_amounts = request.form.getlist("labour_amount")
-            labour_rows: list[tuple[str, float]] = []
-            for name, amount in zip(labour_names, labour_amounts):
+            labour_gsts = request.form.getlist("labour_gst_rate")
+            labour_rows: list[tuple[str, float, float]] = []
+            for idx_l, (name, amount) in enumerate(zip(labour_names, labour_amounts)):
                 if name.strip():
                     clean_service_name = validate_label(name, "Service name", required=True, max_length=80)
                     value = amount_value(amount, "Service charge")
-                    labour_rows.append((clean_service_name, value))
+                    raw_lgst = labour_gsts[idx_l] if idx_l < len(labour_gsts) else "0"
+                    lgst = validate_gst_rate(raw_lgst, "Taxable")
+                    labour_rows.append((clean_service_name, value, lgst))
             if not part_rows and not labour_rows:
                 raise ValueError("Add at least one spare part or service charge.")
             customer_name = validate_person_name(request.form.get("customer_name", ""), "Customer name", required=True)
@@ -2116,30 +2312,15 @@ def service_new():
             vehicle_no = validate_vehicle_number(request.form.get("vehicle_no", ""), required=True)
             vehicle_model = validate_label(request.form.get("vehicle_model", ""), "Vehicle model", required=True, max_length=60)
             last_km = validate_kilometres(request.form.get("last_km", ""))
-            discount = amount_value(request.form.get("discount"), "Discount")
             advance = amount_value(request.form.get("advance"), "Advance")
             service_date = validate_iso_date(request.form.get("service_date", ""), "Service date", default_today=True)
             payment_mode = validate_payment_mode(request.form.get("payment_mode", "Cash"))
-            parts_cost = round(sum(q * r for _, q, r in part_rows), 2)
-            service_cost = round(sum(amount for _, amount in labour_rows), 2)
-            gross = round(parts_cost + service_cost, 2)
-            if discount > gross:
-                raise ValueError("Discount cannot be greater than the service bill amount.")
-            total = round(max(0, gross - discount), 2)
-            if advance > total:
-                raise ValueError("Advance received cannot be greater than the final bill total.")
+            tax_params = _extract_discount_and_gst_params(request.form, default_is_gst=False)
             invoice_no = next_number("INV", "services", "invoice_no")
             job_card_no = next_number("JOB", "services", "job_card_no")
             whatsapp_consent = request.form.get("whatsapp_consent") == "1"
             with db_conn() as conn:
-                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
-                cur = conn.execute(
-                    "INSERT INTO services(invoice_no,job_card_no,service_date,customer_id,customer_name,customer_phone,vehicle_no,vehicle_model,last_km,parts_cost,service_cost,discount,advance,total,payment_mode,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (invoice_no, job_card_no, service_date, customer_id, customer_name, customer_phone,
-                     vehicle_no, vehicle_model, last_km, parts_cost, service_cost, discount, advance, total,
-                     payment_mode, request.form.get("notes", "").strip()[:500], now_text()),
-                )
-                service_id = int(cur.lastrowid)
+                line_inputs = []
                 for part_id, qty, rate in part_rows:
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
@@ -2147,19 +2328,89 @@ def service_new():
                     before = float(part["qty"])
                     if qty > before:
                         raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
-                    after = round(before - qty, 3)
-                    amount = round(qty * rate, 2)
-                    conn.execute(
-                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (service_id, "part", part_id, part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
-                    )
-                    conn.execute("UPDATE parts SET qty=?,updated_at=? WHERE id=?", (after, now_text(), part_id))
-                    record_stock_movement(conn, part_id, "SERVICE", invoice_no, -qty, before, after, "Used in vehicle service", service_date)
-                for name, amount in labour_rows:
-                    conn.execute(
-                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
-                        (service_id, "labour", None, name, 1, amount, amount),
-                    )
+                    line_inputs.append({
+                        "kind": "part",
+                        "part": part,
+                        "part_id": part_id,
+                        "qty": qty,
+                        "rate": rate,
+                        "gst_rate": float(part["gst_rate"] or 0),
+                        "hsn_code": part["hsn_code"] or "",
+                        "tax_classification": part["tax_classification"] or "Taxable",
+                    })
+                for name, amount, lgst in labour_rows:
+                    line_inputs.append({
+                        "kind": "labour",
+                        "item_name": name,
+                        "qty": 1,
+                        "rate": amount,
+                        "gst_rate": lgst,
+                        "hsn_code": "",
+                        "tax_classification": "Taxable",
+                    })
+                tax_res = calculate_invoice_taxes(
+                    line_inputs,
+                    is_gst_bill=tax_params["is_gst_bill"],
+                    price_basis=tax_params["price_basis"],
+                    shop_state=tax_params["shop_state"],
+                    place_of_supply=tax_params["place_of_supply"],
+                    discount_mode=tax_params["discount_mode"],
+                    discount_value=tax_params["discount_value"],
+                    advance=advance,
+                )
+                parts_cost = round(sum(ln["gross_amount"] for ln in tax_res["lines"] if ln["kind"] == "part"), 2)
+                service_cost = round(sum(ln["gross_amount"] for ln in tax_res["lines"] if ln["kind"] == "labour"), 2)
+
+                customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None)
+                cur = conn.execute(
+                    "INSERT INTO services(invoice_no,job_card_no,service_date,customer_id,customer_name,customer_phone,"
+                    "vehicle_no,vehicle_model,last_km,parts_cost,service_cost,discount,advance,total,payment_mode,notes,"
+                    "is_gst_bill,gst_price_basis,shop_state,place_of_supply,discount_mode,discount_value,"
+                    "taxable_total,cgst_total,sgst_total,igst_total,tax_total,created_at) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        invoice_no, job_card_no, service_date, customer_id, customer_name, customer_phone,
+                        vehicle_no, vehicle_model, last_km, parts_cost, service_cost,
+                        tax_res["discount_amount"], tax_res["advance"], tax_res["total"],
+                        payment_mode, request.form.get("notes", "").strip()[:500],
+                        tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
+                        tax_res["discount_mode"], tax_res["discount_value"],
+                        tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        now_text(),
+                    ),
+                )
+                service_id = int(cur.lastrowid)
+                for ln in tax_res["lines"]:
+                    if ln["kind"] == "part":
+                        part = ln["part"]
+                        part_id = ln["part_id"]
+                        qty = ln["qty"]
+                        rate = ln["rate"]
+                        before = float(part["qty"])
+                        after = round(before - qty, 3)
+                        conn.execute(
+                            "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount,"
+                            "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (
+                                service_id, "part", part_id, part["name"], qty, rate, ln["gross_amount"],
+                                ln["gst_rate"], ln["hsn_code"], ln["tax_classification"],
+                                ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
+                            ),
+                        )
+                        conn.execute("UPDATE parts SET qty=?,updated_at=? WHERE id=?", (after, now_text(), part_id))
+                        record_stock_movement(conn, part_id, "SERVICE", invoice_no, -qty, before, after, "Used in vehicle service", service_date)
+                    else:
+                        conn.execute(
+                            "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount,"
+                            "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (
+                                service_id, "labour", None, ln["item_name"], 1, ln["rate"], ln["gross_amount"],
+                                ln["gst_rate"], "", "Taxable",
+                                ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
+                            ),
+                        )
                 bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
                 items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
             ensure_invoice_pdf("service", bill, items, revision_count=0)
@@ -2212,12 +2463,15 @@ def service_edit(service_id: int):
             part_rows = parse_part_rows(request.form, prefix="part_") if request.form.getlist("part_part_id") and any(request.form.getlist("part_part_id")) else []
             labour_names = request.form.getlist("labour_name")
             labour_amounts = request.form.getlist("labour_amount")
-            labour_rows: list[tuple[str, float]] = []
-            for name, amount in zip(labour_names, labour_amounts):
+            labour_gsts = request.form.getlist("labour_gst_rate")
+            labour_rows: list[tuple[str, float, float]] = []
+            for idx_l, (name, amount) in enumerate(zip(labour_names, labour_amounts)):
                 if name.strip():
                     clean_service_name = validate_label(name, "Service name", required=True, max_length=80)
                     value = amount_value(amount, "Service charge")
-                    labour_rows.append((clean_service_name, value))
+                    raw_lgst = labour_gsts[idx_l] if idx_l < len(labour_gsts) else "0"
+                    lgst = validate_gst_rate(raw_lgst, "Taxable")
+                    labour_rows.append((clean_service_name, value, lgst))
             if not part_rows and not labour_rows:
                 raise ValueError("Add at least one spare part or service charge.")
             customer_name = validate_person_name(request.form.get("customer_name", ""), "Customer name", required=True)
@@ -2226,26 +2480,23 @@ def service_edit(service_id: int):
             vehicle_no = validate_vehicle_number(request.form.get("vehicle_no", ""), required=True)
             vehicle_model = validate_label(request.form.get("vehicle_model", ""), "Vehicle model", required=True, max_length=60)
             last_km = validate_kilometres(request.form.get("last_km", ""))
-            discount = amount_value(request.form.get("discount"), "Discount")
             advance = amount_value(request.form.get("advance"), "Advance")
             service_date = validate_iso_date(request.form.get("service_date") or bill["service_date"], "Service date")
             payment_mode = validate_payment_mode(request.form.get("payment_mode", "Cash"))
             notes = request.form.get("notes", "").strip()[:500]
-
-            parts_cost = round(sum(q * r for _, q, r in part_rows), 2)
-            service_cost = round(sum(amount for _, amount in labour_rows), 2)
-            gross = round(parts_cost + service_cost, 2)
-            if discount > gross:
-                raise ValueError("Discount cannot be greater than the service bill amount.")
-            total = round(max(0, gross - discount), 2)
-            if advance > total:
-                raise ValueError("Advance received cannot be greater than the final bill total.")
+            tax_params = _extract_discount_and_gst_params(
+                request.form,
+                default_is_gst=bool(bill["is_gst_bill"]),
+                default_basis=bill["gst_price_basis"] or None,
+                default_pos=bill["place_of_supply"] or None,
+            )
             invoice_no = bill["invoice_no"]
 
             with db_conn() as conn:
                 old_all_items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
                 old_part_items = [it for it in old_all_items if it["item_type"] == "part" and it["part_id"] is not None]
                 old_labour_items = [it for it in old_all_items if it["item_type"] == "labour"]
+                old_gst_by_part = {int(it["part_id"]): (float(it["gst_rate"] or 0), it["hsn_code"] or "", it["tax_classification"] or "Taxable") for it in old_part_items}
 
                 # 1. Reverse original spare-parts stock impact
                 for old in old_part_items:
@@ -2261,8 +2512,8 @@ def service_edit(service_id: int):
                         f"Reversed for edit of {invoice_no}", service_date,
                     )
 
-                # 2. Validate and apply new spare-parts stock impact
-                conn.execute("DELETE FROM service_items WHERE service_id=?", (service_id,))
+                # 2. Validate and calculate taxes
+                line_inputs = []
                 for part_id, qty, rate in part_rows:
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
@@ -2270,20 +2521,80 @@ def service_edit(service_id: int):
                     before = float(part["qty"])
                     if qty > before:
                         raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
-                    after = round(before - qty, 3)
-                    amount = round(qty * rate, 2)
-                    conn.execute(
-                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount,gst_rate,hsn_code,tax_classification) VALUES(?,?,?,?,?,?,?,?,?,?)",
-                        (service_id, "part", part_id, part["name"], qty, rate, amount, float(part["gst_rate"] or 0), part["hsn_code"] or "", part["tax_classification"] or "Taxable"),
-                    )
-                    conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (after, now_text(), part_id))
-                    record_stock_movement(conn, part_id, "SERVICE", invoice_no, -qty, before, after, f"Updated service invoice {invoice_no}", service_date)
+                    if part_id in old_gst_by_part:
+                        item_gst, item_hsn, item_tc = old_gst_by_part[part_id]
+                    else:
+                        item_gst = float(part["gst_rate"] or 0)
+                        item_hsn = part["hsn_code"] or ""
+                        item_tc = part["tax_classification"] or "Taxable"
+                    line_inputs.append({
+                        "kind": "part",
+                        "part": part,
+                        "part_id": part_id,
+                        "qty": qty,
+                        "rate": rate,
+                        "gst_rate": item_gst,
+                        "hsn_code": item_hsn,
+                        "tax_classification": item_tc,
+                    })
+                for name, amount, lgst in labour_rows:
+                    line_inputs.append({
+                        "kind": "labour",
+                        "item_name": name,
+                        "qty": 1,
+                        "rate": amount,
+                        "gst_rate": lgst,
+                        "hsn_code": "",
+                        "tax_classification": "Taxable",
+                    })
+                tax_res = calculate_invoice_taxes(
+                    line_inputs,
+                    is_gst_bill=tax_params["is_gst_bill"],
+                    price_basis=tax_params["price_basis"],
+                    shop_state=tax_params["shop_state"],
+                    place_of_supply=tax_params["place_of_supply"],
+                    discount_mode=tax_params["discount_mode"],
+                    discount_value=tax_params["discount_value"],
+                    advance=advance,
+                )
+                parts_cost = round(sum(ln["gross_amount"] for ln in tax_res["lines"] if ln["kind"] == "part"), 2)
+                service_cost = round(sum(ln["gross_amount"] for ln in tax_res["lines"] if ln["kind"] == "labour"), 2)
 
-                for name, amount in labour_rows:
-                    conn.execute(
-                        "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount) VALUES(?,?,?,?,?,?,?)",
-                        (service_id, "labour", None, name, 1, amount, amount),
-                    )
+                conn.execute("DELETE FROM service_items WHERE service_id=?", (service_id,))
+                for ln in tax_res["lines"]:
+                    if ln["kind"] == "part":
+                        part = ln["part"]
+                        part_id = ln["part_id"]
+                        qty = ln["qty"]
+                        rate = ln["rate"]
+                        cur_part = conn.execute("SELECT qty FROM parts WHERE id=?", (part_id,)).fetchone()
+                        before = float(cur_part["qty"])
+                        if qty > before:
+                            raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
+                        after = round(before - qty, 3)
+                        conn.execute(
+                            "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount,"
+                            "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (
+                                service_id, "part", part_id, part["name"], qty, rate, ln["gross_amount"],
+                                ln["gst_rate"], ln["hsn_code"], ln["tax_classification"],
+                                ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
+                            ),
+                        )
+                        conn.execute("UPDATE parts SET qty=?, updated_at=? WHERE id=?", (after, now_text(), part_id))
+                        record_stock_movement(conn, part_id, "SERVICE", invoice_no, -qty, before, after, f"Updated service invoice {invoice_no}", service_date)
+                    else:
+                        conn.execute(
+                            "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount,"
+                            "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (
+                                service_id, "labour", None, ln["item_name"], 1, ln["rate"], ln["gross_amount"],
+                                ln["gst_rate"], "", "Taxable",
+                                ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
+                            ),
+                        )
 
                 customer_id = find_or_create_customer(customer_name, customer_phone, customer_address_new, conn)
                 old_snapshot = {
@@ -2302,9 +2613,18 @@ def service_edit(service_id: int):
                     "total": float(bill["total"]),
                 }
                 conn.execute(
-                    "UPDATE services SET service_date=?,customer_id=?,customer_name=?,customer_phone=?,vehicle_no=?,vehicle_model=?,last_km=?,parts_cost=?,service_cost=?,discount=?,advance=?,total=?,payment_mode=?,notes=?,updated_at=? WHERE id=?",
-                    (service_date, customer_id, customer_name, customer_phone, vehicle_no, vehicle_model, last_km,
-                     parts_cost, service_cost, discount, advance, total, payment_mode, notes, now_text(), service_id),
+                    "UPDATE services SET service_date=?,customer_id=?,customer_name=?,customer_phone=?,vehicle_no=?,vehicle_model=?,last_km=?,"
+                    "parts_cost=?,service_cost=?,discount=?,advance=?,total=?,payment_mode=?,notes=?,"
+                    "is_gst_bill=?,gst_price_basis=?,shop_state=?,place_of_supply=?,discount_mode=?,discount_value=?,"
+                    "taxable_total=?,cgst_total=?,sgst_total=?,igst_total=?,tax_total=?,updated_at=? WHERE id=?",
+                    (
+                        service_date, customer_id, customer_name, customer_phone, vehicle_no, vehicle_model, last_km,
+                        parts_cost, service_cost, tax_res["discount_amount"], tax_res["advance"], tax_res["total"], payment_mode, notes,
+                        tax_res["is_gst_bill"], tax_res["gst_price_basis"], tax_res["shop_state"], tax_res["place_of_supply"],
+                        tax_res["discount_mode"], tax_res["discount_value"],
+                        tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
+                        now_text(), service_id,
+                    ),
                 )
                 updated_bill = conn.execute("SELECT * FROM services WHERE id=?", (service_id,)).fetchone()
                 updated_items = conn.execute("SELECT * FROM service_items WHERE service_id=? ORDER BY id", (service_id,)).fetchall()
@@ -2318,15 +2638,15 @@ def service_edit(service_id: int):
                     "vehicle_model": vehicle_model,
                     "last_km": last_km,
                     "payment_mode": payment_mode,
-                    "discount": discount,
-                    "advance": advance,
+                    "discount": tax_res["discount_amount"],
+                    "advance": tax_res["advance"],
                     "notes": notes,
                     "parts": [{"name": it["item_name"], "qty": float(it["qty"]), "rate": float(it["rate"]), "amount": float(it["amount"])} for it in new_part_items],
                     "services": [{"name": it["item_name"], "amount": float(it["amount"])} for it in new_labour_items],
-                    "total": total,
+                    "total": tax_res["total"],
                 }
                 prev_rev = get_revision_count(conn, "service", service_id)
-                rev_no = record_revision(conn, "service", service_id, invoice_no, old_snapshot, new_snapshot, float(bill["total"]), total)
+                rev_no = record_revision(conn, "service", service_id, invoice_no, old_snapshot, new_snapshot, float(bill["total"]), tax_res["total"])
 
             ensure_invoice_pdf("service", updated_bill, updated_items, revision_count=rev_no)
             if rev_no > prev_rev:
@@ -2704,6 +3024,7 @@ def settings():
     keys = [
         "shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone",
         "business_type", "cloud_backup_path", "gst_rates_list",
+        "gst_registered", "gstin", "shop_state", "gst_price_basis",
         "whatsapp_auto_send", "whatsapp_include_balance_default",
         "whatsapp_template_name", "whatsapp_template_language",
     ]
@@ -2735,6 +3056,12 @@ def settings():
                 if val not in parsed_rates:
                     parsed_rates.append(val)
             gst_rates_list = ", ".join(str(int(r)) if r.is_integer() else f"{r:g}" for r in sorted(parsed_rates)) or "0, 5, 12, 18, 28"
+            gst_registered = "1" if request.form.get("gst_registered") == "1" else "0"
+            gstin = validate_gstin(request.form.get("gstin", ""))
+            shop_state = validate_indian_state(request.form.get("shop_state", "Karnataka"), "Shop state", required=True)
+            gst_price_basis = (request.form.get("gst_price_basis", "exclusive") or "exclusive").strip().lower()
+            if gst_price_basis not in ("exclusive", "inclusive"):
+                gst_price_basis = "exclusive"
             wa_auto_send = "1" if request.form.get("whatsapp_auto_send") == "1" else "0"
             wa_include_balance = "1" if request.form.get("whatsapp_include_balance_default") == "1" else "0"
             wa_template_name = request.form.get("whatsapp_template_name", "").strip()[:120]
@@ -2744,6 +3071,10 @@ def settings():
                 "shop_phone": shop_phone, "primary_phone": primary_phone,
                 "business_type": business_type, "cloud_backup_path": cloud_backup_path,
                 "gst_rates_list": gst_rates_list,
+                "gst_registered": gst_registered,
+                "gstin": gstin,
+                "shop_state": shop_state,
+                "gst_price_basis": gst_price_basis,
                 "whatsapp_auto_send": wa_auto_send,
                 "whatsapp_include_balance_default": wa_include_balance,
                 "whatsapp_template_name": wa_template_name,

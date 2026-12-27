@@ -42,9 +42,23 @@
   </div>
 
   <div class="divider"></div>
-  <h2>Tax &amp; GST rate presets</h2>
+  <h2>Tax &amp; GST configuration</h2>
   <div class="form-grid two compact-fields">
-    <label class="span-2">Configurable GST rates (%)<input name="gst_rates_list" value="{{ values.gst_rates_list or '0, 5, 12, 18, 28' }}" maxlength="120" placeholder="0, 5, 12, 18, 28"><small class="field-help">Comma-separated GST percentages available as quick presets on Spare Parts and Tyres.</small></label>
+    <label class="checkbox-label span-2">
+      <input type="checkbox" name="gst_registered" value="1"{% if values.gst_registered == '1' %} checked{% endif %}>
+      <span>Shop is GST registered</span>
+    </label>
+    <label>Shop GSTIN (optional)<input name="gstin" value="{{ values.gstin or '' }}" maxlength="15" pattern="[0-9A-Za-z]{15}" placeholder="e.g. 29ABCDE1234F1Z5"></label>
+    <label>Shop state / union territory<select name="shop_state">
+      {% for st in indian_states %}
+      <option value="{{ st }}" {% if (values.shop_state or 'Karnataka') == st %}selected{% endif %}>{{ st }}</option>
+      {% endfor %}
+    </select></label>
+    <label>GST pricing basis<select name="gst_price_basis">
+      <option value="exclusive" {% if (values.gst_price_basis or 'exclusive') == 'exclusive' %}selected{% endif %}>Selling prices exclude GST</option>
+      <option value="inclusive" {% if values.gst_price_basis == 'inclusive' %}selected{% endif %}>Selling prices already include GST</option>
+    </select><small class="field-help">Controls how GST is calculated on new GST invoices without altering historical invoices.</small></label>
+    <label>Configurable GST rates (%)<input name="gst_rates_list" value="{{ values.gst_rates_list or '0, 5, 12, 18, 28' }}" maxlength="120" placeholder="0, 5, 12, 18, 28"><small class="field-help">Comma-separated GST percentages available as quick presets on Spare Parts and Tyres.</small></label>
   </div>
 
   <div class="divider"></div>

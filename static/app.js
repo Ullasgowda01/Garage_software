@@ -21,17 +21,58 @@
   }
 
   function updateGrandTotal(form) {
-    let total = 0;
+    let subtotal = 0;
+    const lines = [];
     form.querySelectorAll(".line-row").forEach((row) => {
       const qty = row.querySelector('input[name$="qty"]');
       const rate = row.querySelector('input[name$="rate"]');
-      if (qty && rate) total += numeric(qty) * numeric(rate);
+      const sel = row.querySelector(".part-select");
+      if (qty && rate) {
+        const gross = Math.round(numeric(qty) * numeric(rate) * 100) / 100;
+        const gst = sel && sel.value ? (Number.parseFloat(sel.options[sel.selectedIndex]?.dataset.gst || "0") || 0) : 0;
+        subtotal += gross;
+        lines.push({ gross, gst });
+      }
     });
-    form.querySelectorAll('input[name="labour_amount"]').forEach((el) => { total += numeric(el); });
-    const discount = form.querySelector("[data-discount]");
-    total = Math.max(0, total - numeric(discount));
+    form.querySelectorAll(".labour-row").forEach((row) => {
+      const amtEl = row.querySelector('input[name="labour_amount"]');
+      const gstEl = row.querySelector('input[name="labour_gst_rate"]');
+      if (amtEl) {
+        const gross = Math.round(numeric(amtEl) * 100) / 100;
+        const gst = gstEl ? (numeric(gstEl) || 0) : 0;
+        subtotal += gross;
+        lines.push({ gross, gst });
+      }
+    });
+    const modeEl = form.querySelector("[data-discount-mode]");
+    const discEl = form.querySelector("[data-discount]");
+    const mode = modeEl ? modeEl.value : "amount";
+    const discVal = numeric(discEl);
+    let discAmt = mode === "percent" ? (subtotal * Math.min(100, Math.max(0, discVal)) / 100) : Math.max(0, discVal);
+    discAmt = Math.min(subtotal, Math.round(discAmt * 100) / 100);
+    const preview = form.querySelector("[data-discount-preview]");
+    if (preview) preview.textContent = mode === "percent" ? `Discount (${discVal}%): ${money(discAmt)}` : `Discount: ${money(discAmt)}`;
+
+    const gstSelect = form.querySelector("[data-gst-bill-toggle]");
+    const isGst = gstSelect ? gstSelect.value === "1" : false;
+    const basisEl = form.querySelector("[data-price-basis]");
+    const basis = basisEl ? basisEl.value : "exclusive";
+    const labelEl = form.querySelector("[data-tax-summary-label]");
+    if (labelEl) labelEl.textContent = isGst ? `GST Invoice · ${basis}` : "Without GST";
+
+    let total = 0;
+    if (!isGst || basis === "inclusive") {
+      total = Math.max(0, subtotal - discAmt);
+    } else {
+      lines.forEach((ln) => {
+        const alloc = subtotal > 0 ? (discAmt * ln.gross / subtotal) : 0;
+        const taxable = Math.max(0, ln.gross - alloc);
+        const tax = taxable * (ln.gst / 100);
+        total += taxable + tax;
+      });
+    }
     const target = form.querySelector("#grand-total");
-    if (target) target.textContent = money(total);
+    if (target) target.textContent = money(Math.round(total * 100) / 100);
   }
 
   function validateStock(form) {
