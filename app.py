@@ -21,6 +21,17 @@ from flask import (
 )
 
 from desktop.paths import ensure_data_layout, get_resource_root
+from form_validation import (
+    FormObj,
+    FormValidationError,
+    coerce_validation_errors,
+    restore_job_card_bundle,
+    restore_part_form,
+    restore_purchase_form,
+    restore_sale_form,
+    restore_service_form,
+    restore_tyre_form,
+)
 from invoice_pdf import generate_invoice_pdf, invoice_pdf_filename
 from job_card_pdf import generate_job_card_pdf
 from owner_auth import generate_recovery_code, hash_pin, verify_pin, verify_recovery_code
@@ -718,27 +729,46 @@ def validate_document_type_eligibility(
     shop_state = get_setting("shop_state", "").strip()
 
     has_taxable = any(str(ln.get("tax_classification") or "Taxable") == "Taxable" for ln in line_inputs)
-    has_unconfigured = any(
-        str(ln.get("tax_classification") or "") == "Not yet configured"
+    unconfigured_items = [
+        (idx, ln) for idx, ln in enumerate(line_inputs)
+        if str(ln.get("tax_classification") or "") == "Not yet configured"
         or str(ln.get("tax_config_status") or "") == "GST configuration required"
-        for ln in line_inputs
-    )
+    ]
 
     if doc_type == "GST Tax Invoice":
         if not gst_reg:
-            raise ValueError(
-                "Business GST registration is not enabled. Enable GST Registration in Business GST Configuration to issue a GST Tax Invoice, or select 'Non-GST Invoice'."
+            raise FormValidationError(
+                "Business GST registration is not enabled. Enable GST Registration in Business GST Configuration to issue a GST Tax Invoice, or select 'Non-GST Invoice'.",
+                field="document_type",
+                section="Billing Details",
             )
         if reg_type == "Composition":
-            raise ValueError("Composition-registered businesses cannot issue a GST Tax Invoice. Select 'Bill of Supply' instead.")
+            raise FormValidationError("Composition-registered businesses cannot issue a GST Tax Invoice. Select 'Bill of Supply' instead.", field="document_type", section="Billing Details")
         if reg_type == "Unregistered":
-            raise ValueError("Unregistered businesses cannot issue a GST Tax Invoice. Select 'Non-GST Invoice' instead.")
+            raise FormValidationError("Unregistered businesses cannot issue a GST Tax Invoice. Select 'Non-GST Invoice' instead.", field="document_type", section="Billing Details")
         if not shop_gstin or not shop_state:
-            raise ValueError("Configure Shop GSTIN and State in Business GST Configuration before issuing a GST Tax Invoice.")
-        if has_unconfigured:
-            raise ValueError("One or more selected items have 'GST configuration required'. Configure their GST rate before issuing a GST Tax Invoice.")
+            raise FormValidationError("Configure Shop GSTIN and State in Business GST Configuration before issuing a GST Tax Invoice.", field="document_type", section="Billing Details")
+        if unconfigured_items:
+            errs = []
+            for _idx, ln in unconfigured_items:
+                part_row = ln.get("part")
+                item_name = (part_row["name"] if part_row else ln.get("item_name") or "Selected item")
+                item_id = ln.get("part_id")
+                is_tyre = bool(part_row and part_row["item_kind"] == "tyre")
+                edit_url = (url_for("tyre_form", tyre_id=item_id) if is_tyre else url_for("part_form", part_id=item_id)) if item_id else ""
+                row_idx = ln.get("row_index")
+                errs.append({
+                    "field": ln.get("row_field") or "part_id",
+                    "message": f"{item_name} — GST configuration missing. Configure the GST rate for this item before issuing a GST Tax Invoice.",
+                    "section": "Items",
+                    "row_index": row_idx,
+                    "row_group": "part",
+                    "action_url": edit_url,
+                    "action_label": "Edit Item GST Settings" if edit_url else "",
+                })
+            raise FormValidationError(errs[0]["message"], errors=errs)
         if not has_taxable:
-            raise ValueError("All selected items are Exempt / Nil-rated / Non-GST. Use 'Bill of Supply' instead of 'GST Tax Invoice'.")
+            raise FormValidationError("All selected items are Exempt / Nil-rated / Non-GST. Use 'Bill of Supply' instead of 'GST Tax Invoice'.", field="document_type", section="Billing Details")
         return "GST Tax Invoice", True
 
     if doc_type == "Bill of Supply":
@@ -1785,27 +1815,33 @@ def record_stock_movement(conn: sqlite3.Connection, part_id: int, movement_type:
     )
 
 
-def parse_part_rows(form, prefix: str = "") -> list[tuple[int, float, float]]:
+def parse_part_rows(form, prefix: str = "", row_group: str = "part") -> list[tuple[int, float, float]]:
     ids = form.getlist(prefix + "part_id")
     quantities = form.getlist(prefix + "qty")
     rates = form.getlist(prefix + "rate")
     result: list[tuple[int, float, float]] = []
-    for part_id, qty, rate in zip(ids, quantities, rates):
+    for idx, (part_id, qty, rate) in enumerate(zip(ids, quantities, rates)):
         if not part_id:
             continue
-        q = qty_value(qty)
-        r = amount_value(rate, "Rate")
+        try:
+            q = qty_value(qty)
+        except ValueError:
+            raise FormValidationError("Enter a valid quantity for this item.", field=prefix + "qty", section="Items", row_index=idx, row_group=row_group)
         if q <= 0:
-            raise ValueError("Quantity must be a whole number between 1 and 999999.")
+            raise FormValidationError("Enter a valid quantity for this item.", field=prefix + "qty", section="Items", row_index=idx, row_group=row_group)
+        try:
+            r = amount_value(rate, "Rate")
+        except ValueError as exc:
+            raise FormValidationError(str(exc), field=prefix + "rate", section="Items", row_index=idx, row_group=row_group)
         try:
             selected_part_id = int(part_id)
         except (TypeError, ValueError):
-            raise ValueError("Select a valid spare part.")
+            raise FormValidationError("Select a valid spare part.", field=prefix + "part_id", section="Items", row_index=idx, row_group=row_group)
         if selected_part_id <= 0:
-            raise ValueError("Select a valid spare part.")
+            raise FormValidationError("Select a valid spare part.", field=prefix + "part_id", section="Items", row_index=idx, row_group=row_group)
         result.append((selected_part_id, q, r))
     if not result:
-        raise ValueError("Add at least one spare part before saving.")
+        raise FormValidationError("Add at least one spare part before saving.", field=prefix + "part_id", section="Items", row_index=0, row_group=row_group)
     return result
 
 
@@ -1902,8 +1938,8 @@ def part_form(part_id: int | None = None):
             if qty < 0 or min_qty < 0:
                 raise ValueError("Stock and minimum stock must be whole numbers between 0 and 999999.")
         except ValueError as exc:
-            flash(str(exc), "error")
-            return render_template("part_form.html", part=part)
+            errs = coerce_validation_errors(exc, "Spare Part Details")
+            return render_template("part_form.html", part=restore_part_form(request.form, part), form_errors=errs), 422
         try:
             with db_conn() as conn:
                 if part:
@@ -1926,7 +1962,8 @@ def part_form(part_id: int | None = None):
             flash("Spare part saved successfully.", "success")
             return redirect(url_for("parts_list"))
         except sqlite3.IntegrityError:
-            flash("That part number already exists. Use a unique part number.", "error")
+            errs = [{"field": "part_no", "message": "That part number already exists. Use a unique part number.", "section": "Spare Part Details", "row_index": None, "row_group": "", "action_url": "", "action_label": ""}]
+            return render_template("part_form.html", part=restore_part_form(request.form, part), form_errors=errs), 422
     return render_template("part_form.html", part=part)
 
 
@@ -2333,8 +2370,9 @@ def tyre_add_receive():
             flash("Tyre model and stock saved successfully.", "success")
             return redirect(url_for("tyres_list"))
         except (ValueError, sqlite3.IntegrityError) as exc:
-            flash(str(exc), "error")
-    return render_template("tyre_add_receive.html", mode="new", parts=[])
+            errs = coerce_validation_errors(exc, "Tyre Model")
+            return render_template("tyre_add_receive.html", mode="new", parts=[], tyre=restore_tyre_form(request.form), form_errors=errs), 422
+    return render_template("tyre_add_receive.html", mode="new", parts=[], tyre=None)
 
 
 @app.route("/tyres/new", methods=["GET", "POST"])
@@ -2352,7 +2390,7 @@ def tyre_form(tyre_id: int | None = None):
                 cleaned = _validate_tyre_payload(request.form, conn, tyre_id=tyre_id, require_qty=True)
                 loc = extract_storage_location(request.form)
                 uploaded_img = validate_and_save_tyre_image(request.files.get("product_image"), TYRE_IMAGES_DIR)
-                image_path = uploaded_img or (tyre["image_path"] if tyre else "")
+                image_path = uploaded_img or ((tyre["image_path"] or "") if tyre else "")
                 if tyre:
                     before = float(tyre["qty"])
                     t_cfg_status = derive_tax_config_status(cleaned["tax_classification"], request.form.get("tax_config_status"))
@@ -2423,7 +2461,8 @@ def tyre_form(tyre_id: int | None = None):
             flash("Tyre saved successfully.", "success")
             return redirect(url_for("tyres_list"))
         except (ValueError, sqlite3.IntegrityError) as exc:
-            flash(str(exc), "error")
+            errs = coerce_validation_errors(exc, "Tyre Details")
+            return render_template("tyre_form.html", tyre=restore_tyre_form(request.form, tyre), form_errors=errs), 422
     return render_template("tyre_form.html", tyre=tyre)
 
 
@@ -2522,7 +2561,17 @@ def tyre_fitments_list():
             flash(f"Tyre fitment recorded for vehicle {vehicle_reg}.", "success")
             return redirect(url_for("tyre_fitments_list"))
         except (ValueError, sqlite3.Error) as exc:
-            flash(str(exc), "error")
+            errs = coerce_validation_errors(exc, "Job Card")
+            with db_conn() as conn:
+                ctx = _job_card_form_context(conn, bundle)
+            ctx["bundle"] = restore_job_card_bundle(
+                request.form,
+                STANDARD_JOB_CHECKLIST,
+                RECEIPT_CONDITION_ITEMS,
+                DAMAGE_AREAS,
+                existing_bundle=bundle,
+            )
+            return render_template("job_card_form.html", **ctx, form_errors=errs), 422
 
     q = request.args.get("q", "").strip()
     with db_conn() as conn:
@@ -2824,7 +2873,10 @@ def _purchase_new_impl(channel: str = "general"):
             flash(f"Purchase {purchase_no} saved. Stock has been increased automatically.", "success")
             return redirect(url_for("tyre_purchases_list" if is_tyre else "purchases_list"))
         except (ValueError, sqlite3.Error) as exc:
-            flash(str(exc), "error")
+            errs = coerce_validation_errors(exc, "Purchase Entry")
+            pur_restored, items_restored = restore_purchase_form(request.form)
+            tmpl = "tyre_purchase_form.html" if is_tyre else "purchase_form.html"
+            return render_template(tmpl, parts=parts, purchase=pur_restored, purchase_items=items_restored, revisions=[], form_errors=errs), 422
     tmpl = "tyre_purchase_form.html" if is_tyre else "purchase_form.html"
     return render_template(tmpl, parts=parts, purchase=None, purchase_items=[], revisions=[])
 
@@ -2984,7 +3036,10 @@ def _purchase_edit_impl(purchase_id: int, channel: str | None = None):
                 flash("No changes detected. Purchase remains unchanged.", "info")
             return redirect(url_for("tyre_purchase_edit" if is_tyre else "purchase_edit", purchase_id=purchase_id))
         except (ValueError, sqlite3.Error) as exc:
-            flash(f"Changes could not be saved. No stock changes were applied. {exc}", "error")
+            errs = coerce_validation_errors(exc, "Purchase Edit")
+            pur_restored, items_restored = restore_purchase_form(request.form, purchase)
+            tmpl = "tyre_purchase_form.html" if is_tyre else "purchase_form.html"
+            return render_template(tmpl, parts=parts, purchase=pur_restored, purchase_items=items_restored, revisions=revisions, form_errors=errs), 422
     tmpl = "tyre_purchase_form.html" if is_tyre else "purchase_form.html"
     return render_template(tmpl, parts=parts, purchase=purchase, purchase_items=purchase_items, revisions=revisions)
 
@@ -3034,17 +3089,19 @@ def _sale_new_impl(channel: str = "general"):
             whatsapp_consent = request.form.get("whatsapp_consent") == "1"
             with db_conn() as conn:
                 line_inputs = []
-                for part_id, qty, rate in rows:
+                for idx_r, (part_id, qty, rate) in enumerate(rows):
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
-                        raise ValueError("A selected part no longer exists. Refresh and try again.")
+                        raise FormValidationError("A selected part no longer exists. Refresh and try again.", field="part_id", section="Items", row_index=idx_r, row_group="part")
                     before = float(part["qty"])
                     if qty > before:
-                        raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
+                        raise FormValidationError(f"Only {before:g} {part['unit']} are available. You entered {qty:g}.", field="qty", section="Items", row_index=idx_r, row_group="part")
                     p_basis = (part["selling_price_basis"] or "inherit").strip().lower()
                     line_inputs.append({
                         "part": part,
                         "part_id": part_id,
+                        "row_index": idx_r,
+                        "row_field": "part_id",
                         "qty": qty,
                         "rate": rate,
                         "gst_rate": float(part["gst_rate"] or 0),
@@ -3132,7 +3189,12 @@ def _sale_new_impl(channel: str = "general"):
                     flash(f"Invoice saved, but WhatsApp PDF delivery failed: {wa_res.get('error')}", "error")
             return redirect(url_for("sales_invoice", sale_id=sale_id))
         except (ValueError, sqlite3.Error) as exc:
-            flash(str(exc), "error")
+            errs = coerce_validation_errors(exc, "Sales Billing")
+            bill_restored, items_restored = restore_sale_form(request.form)
+            with db_conn() as conn:
+                qr_ctx = get_qr_profiles_for_billing(conn, "Tyre Sales" if is_tyre else "Spare Parts Sales")
+            tmpl = "tyre_sale_form.html" if is_tyre else "sale_form.html"
+            return render_template(tmpl, parts=parts, bill=bill_restored, bill_items=items_restored, revisions=[], form_errors=errs, **qr_ctx), 422
     with db_conn() as conn:
         qr_ctx = get_qr_profiles_for_billing(conn, "Tyre Sales" if is_tyre else "Spare Parts Sales")
     tmpl = "tyre_sale_form.html" if is_tyre else "sale_form.html"
@@ -3369,7 +3431,12 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                 flash("No changes detected. Invoice remains unchanged.", "info")
             return redirect(url_for("sales_invoice", sale_id=sale_id))
         except (ValueError, sqlite3.Error) as exc:
-            flash(f"Changes could not be saved. No stock changes were applied. {exc}", "error")
+            errs = coerce_validation_errors(exc, "Edit Sales Invoice")
+            bill_restored, items_restored = restore_sale_form(request.form, bill)
+            with db_conn() as conn:
+                qr_ctx = get_qr_profiles_for_billing(conn, "Tyre Sales" if is_tyre else "Spare Parts Sales")
+            tmpl = "tyre_sale_form.html" if is_tyre else "sale_form.html"
+            return render_template(tmpl, parts=parts, bill=bill_restored, bill_items=items_restored, qty_by_part=qty_by_part, revisions=revisions, form_errors=errs, **qr_ctx), 422
     with db_conn() as conn:
         qr_ctx = get_qr_profiles_for_billing(conn, "Tyre Sales" if is_tyre else "Spare Parts Sales")
     tmpl = "tyre_sale_form.html" if is_tyre else "sale_form.html"
@@ -3443,18 +3510,20 @@ def service_new():
             whatsapp_consent = request.form.get("whatsapp_consent") == "1"
             with db_conn() as conn:
                 line_inputs = []
-                for part_id, qty, rate in part_rows:
+                for idx_p, (part_id, qty, rate) in enumerate(part_rows):
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
-                        raise ValueError("A selected part no longer exists. Refresh and try again.")
+                        raise FormValidationError("A selected part no longer exists. Refresh and try again.", field="part_part_id", section="Spare Parts & Tyres", row_index=idx_p, row_group="part")
                     before = float(part["qty"])
                     if qty > before:
-                        raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
+                        raise FormValidationError(f"Only {before:g} {part['unit']} are available. You entered {qty:g}.", field="part_qty", section="Spare Parts & Tyres", row_index=idx_p, row_group="part")
                     p_basis = (part["selling_price_basis"] or "inherit").strip().lower()
                     line_inputs.append({
                         "kind": "part",
                         "part": part,
                         "part_id": part_id,
+                        "row_index": idx_p,
+                        "row_field": "part_part_id",
                         "qty": qty,
                         "rate": rate,
                         "gst_rate": float(part["gst_rate"] or 0),
@@ -3590,7 +3659,29 @@ def service_new():
                     flash(f"Invoice saved, but WhatsApp PDF delivery failed: {wa_res.get('error')}", "error")
             return redirect(url_for("service_invoice", service_id=service_id))
         except (ValueError, sqlite3.Error) as exc:
-            flash(str(exc), "error")
+            errs = coerce_validation_errors(exc, "Service Billing")
+            bill_restored, part_restored, labour_restored, addr_restored = restore_service_form(request.form)
+            with db_conn() as conn:
+                service_charges_master = conn.execute("SELECT * FROM service_charges_master WHERE is_active=1 ORDER BY service_name").fetchall()
+                qr_ctx = get_qr_profiles_for_billing(conn, "Service Bills")
+                raw_jc_id = (request.form.get("job_card_id") or request.args.get("job_card_id") or "").strip()
+                source_jc = conn.execute("SELECT * FROM job_cards WHERE id=?", (int(raw_jc_id),)).fetchone() if raw_jc_id.isdigit() else None
+            return render_template(
+                "service_form.html",
+                parts=parts,
+                bill=bill_restored,
+                part_items=part_restored,
+                labour_items=labour_restored,
+                customer_address=addr_restored,
+                revisions=[],
+                source_jc=source_jc,
+                jc_std_jobs=[],
+                jc_add_jobs=[],
+                jc_unconfigured_jobs=[],
+                service_charges_master=service_charges_master,
+                form_errors=errs,
+                **qr_ctx,
+            ), 422
     with db_conn() as conn:
         service_charges_master = conn.execute("SELECT * FROM service_charges_master WHERE is_active=1 ORDER BY service_name").fetchall()
         qr_ctx = get_qr_profiles_for_billing(conn, "Service Bills")
@@ -3908,7 +3999,24 @@ def service_edit(service_id: int):
                 flash("No changes detected. Invoice remains unchanged.", "info")
             return redirect(url_for("service_invoice", service_id=service_id))
         except (ValueError, sqlite3.Error) as exc:
-            flash(f"Changes could not be saved. No stock changes were applied. {exc}", "error")
+            errs = coerce_validation_errors(exc, "Edit Service Invoice")
+            bill_restored, part_restored, labour_restored, addr_restored = restore_service_form(request.form, bill)
+            with db_conn() as conn:
+                service_charges_master = conn.execute("SELECT * FROM service_charges_master WHERE is_active=1 ORDER BY service_name").fetchall()
+                qr_ctx = get_qr_profiles_for_billing(conn, "Service Bills")
+            return render_template(
+                "service_form.html",
+                parts=parts,
+                bill=bill_restored,
+                part_items=part_restored,
+                labour_items=labour_restored,
+                customer_address=addr_restored,
+                qty_by_part=qty_by_part,
+                revisions=revisions,
+                service_charges_master=service_charges_master,
+                form_errors=errs,
+                **qr_ctx,
+            ), 422
     with db_conn() as conn:
         service_charges_master = conn.execute("SELECT * FROM service_charges_master WHERE is_active=1 ORDER BY service_name").fetchall()
         qr_ctx = get_qr_profiles_for_billing(conn, "Service Bills")
@@ -5113,7 +5221,10 @@ def business_gst_settings():
             flash("Business GST Configuration saved.", "success")
             return redirect(url_for("business_gst_settings"))
         except ValueError as exc:
-            flash(str(exc), "error")
+            errs = coerce_validation_errors(exc, "Business GST Configuration")
+            values = {k: request.form.get(k, get_setting(k, "")) for k in keys}
+            values["gst_registered"] = "1" if request.form.get("gst_registered") == "1" else "0"
+            return render_template("gst_settings.html", values=values, reg_types=ALLOWED_GST_REG_TYPES, state_codes=INDIAN_STATE_CODES, form_errors=errs), 422
     values = {k: get_setting(k, "") for k in keys}
     return render_template("gst_settings.html", values=values, reg_types=ALLOWED_GST_REG_TYPES, state_codes=INDIAN_STATE_CODES)
 
@@ -5149,7 +5260,10 @@ def service_charges_master():
             flash(f"Service charge '{sname}' saved.", "success")
             return redirect(url_for("service_charges_master"))
         except (ValueError, sqlite3.Error) as exc:
-            flash(str(exc), "error")
+            errs = coerce_validation_errors(exc, "Service Charges Master")
+            with db_conn() as conn:
+                items = conn.execute("SELECT * FROM service_charges_master ORDER BY is_active DESC, service_name COLLATE NOCASE").fetchall()
+            return render_template("service_charges.html", items=items, form_errors=errs, draft=FormObj(request.form)), 422
     with db_conn() as conn:
         items = conn.execute("SELECT * FROM service_charges_master ORDER BY is_active DESC, service_name COLLATE NOCASE").fetchall()
     return render_template("service_charges.html", items=items)
@@ -5716,7 +5830,16 @@ def job_card_new():
             flash(f"Job Card #{jc_num} created successfully.", "success")
             return redirect(url_for("job_card_detail", jc_id=jc_id))
         except (ValueError, sqlite3.Error) as exc:
-            flash(str(exc), "error")
+            errs = coerce_validation_errors(exc, "Job Card")
+            with db_conn() as conn:
+                ctx = _job_card_form_context(conn)
+            ctx["bundle"] = restore_job_card_bundle(
+                request.form,
+                STANDARD_JOB_CHECKLIST,
+                RECEIPT_CONDITION_ITEMS,
+                DAMAGE_AREAS,
+            )
+            return render_template("job_card_form.html", **ctx, form_errors=errs), 422
     with db_conn() as conn:
         ctx = _job_card_form_context(conn)
     return render_template("job_card_form.html", **ctx)
@@ -5781,7 +5904,17 @@ def job_card_edit(jc_id: int):
             flash(f"Job Card #{bundle['jc']['job_card_number']} updated.", "success")
             return redirect(url_for("job_card_detail", jc_id=jc_id))
         except (ValueError, sqlite3.Error) as exc:
-            flash(str(exc), "error")
+            errs = coerce_validation_errors(exc, "Job Card")
+            with db_conn() as conn:
+                ctx = _job_card_form_context(conn, bundle)
+            ctx["bundle"] = restore_job_card_bundle(
+                request.form,
+                STANDARD_JOB_CHECKLIST,
+                RECEIPT_CONDITION_ITEMS,
+                DAMAGE_AREAS,
+                existing_bundle=bundle,
+            )
+            return render_template("job_card_form.html", **ctx, form_errors=errs), 422
     with db_conn() as conn:
         ctx = _job_card_form_context(conn, bundle)
     return render_template("job_card_form.html", **ctx)
@@ -5919,7 +6052,17 @@ def job_card_delivery_page(jc_id: int):
             flash("Delivery details recorded.", "success")
             return redirect(url_for("job_card_detail", jc_id=jc_id))
         except (ValueError, sqlite3.Error) as exc:
-            flash(str(exc), "error")
+            errs = coerce_validation_errors(exc, "Job Card")
+            with db_conn() as conn:
+                ctx = _job_card_form_context(conn, bundle)
+            ctx["bundle"] = restore_job_card_bundle(
+                request.form,
+                STANDARD_JOB_CHECKLIST,
+                RECEIPT_CONDITION_ITEMS,
+                DAMAGE_AREAS,
+                existing_bundle=bundle,
+            )
+            return render_template("job_card_form.html", **ctx, form_errors=errs), 422
     return render_template("job_card_delivery.html", **bundle, jc_settings=get_jc_settings(), default_time=datetime.now().strftime("%I:%M %p"))
 
 

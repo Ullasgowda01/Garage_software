@@ -65,7 +65,7 @@ class GstBillingEligibilityAndCalcTests(unittest.TestCase):
             "customer_name": "Test Buyer", "sale_date": "2026-12-27", "payment_mode": "Cash",
             "document_type": "GST Tax Invoice", "part_id": str(self.punc), "qty": "1", "rate": "100",
         }, follow_redirects=True)
-        self.assertIn("GST configuration required", r_unc.get_data(as_text=True))
+        self.assertIn("GST configuration missing", r_unc.get_data(as_text=True))
 
         # 2: Regular + Exempt supply -> Bill of Supply allowed
         r_ex = self.client.post("/sales/new", data={

@@ -1,18 +1,18 @@
 {% extends 'base.html' %}
-{% block title %}{{ 'Edit Purchase ' ~ purchase.purchase_no if purchase else 'New Purchase' }}{% endblock %}
-{% block breadcrumb %}<a href="{{ url_for('purchases_list') }}">Purchases</a> › {{ 'Edit ' ~ purchase.purchase_no if purchase else 'New Entry' }}{% endblock %}
+{% block title %}{{ 'Edit Purchase ' ~ purchase.purchase_no if purchase and purchase.id else 'New Purchase' }}{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('purchases_list') }}">Purchases</a> › {{ 'Edit ' ~ purchase.purchase_no if purchase and purchase.id else 'New Entry' }}{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <p class="eyebrow">PURCHASE ENTRY</p>
-    <h1>{{ 'Edit purchase ' ~ purchase.purchase_no if purchase else 'Record a purchase' }}</h1>
-    <p class="muted">{{ 'Update supplier details, received quantities or purchase rates. Stock is adjusted atomically.' if purchase else 'Add parts received from a supplier. Stock is increased when saved.' }}</p>
+    <h1>{{ 'Edit purchase ' ~ purchase.purchase_no if purchase and purchase.id else 'Record a purchase' }}</h1>
+    <p class="muted">{{ 'Update supplier details, received quantities or purchase rates. Stock is adjusted atomically.' if purchase and purchase.id else 'Add parts received from a supplier. Stock is increased when saved.' }}</p>
   </div>
-  {% if purchase %}
+  {% if purchase and purchase.id %}
   <a class="btn btn-outline" href="{{ url_for('purchases_list') }}">← Back to purchases</a>
   {% endif %}
 </div>
-<form method="post" class="stack-form" data-line-form data-quick-create-url="{{ url_for('quick_create_part') }}"{% if purchase %} data-confirm-edit="Save changes to purchase {{ purchase.purchase_no }}? Stock will be recalculated."{% endif %}>
+<form method="post" class="stack-form" data-line-form data-quick-create-url="{{ url_for('quick_create_part') }}"{% if purchase and purchase.id %} data-confirm-edit="Save changes to purchase {{ purchase.purchase_no }}? Stock will be recalculated."{% endif %}>
   <div class="panel form-panel">
     <h2>Supplier details</h2>
     <div class="form-grid three">
@@ -102,10 +102,10 @@
   {% set loc_obj = purchase %}
   {% include '_storage_location_fields.html' %}
   <div class="form-actions"><a class="btn btn-outline" href="{{ url_for('purchases_list') }}">Cancel</a><button
-      class="btn btn-primary" type="submit">{{ 'Save purchase changes' if purchase else 'Save purchase & update stock' }}</button></div>
+      class="btn btn-primary" type="submit">{{ 'Save purchase changes' if purchase and purchase.id else 'Save purchase & update stock' }}</button></div>
 </form>
 
-{% if purchase %}
+{% if purchase and purchase.id %}
 <section class="backup-panel">
   {% set doc_no = purchase.purchase_no %}
   {% set is_purchase = True %}

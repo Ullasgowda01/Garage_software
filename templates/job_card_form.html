@@ -1,18 +1,18 @@
 {% extends 'base.html' %}
 {% set jc = bundle.jc if bundle else None %}
-{% block title %}{{ 'Edit Job Card #' ~ jc.job_card_number if jc else 'Create New Job Card' }}{% endblock %}
-{% block breadcrumb %}<a href="{{ url_for('job_card_dashboard') }}">Job Cards</a> › {{ 'Edit #' ~ jc.job_card_number if jc else 'New Job Card' }}{% endblock %}
+{% block title %}{{ 'Edit Job Card #' ~ jc.job_card_number if jc and jc.id else 'Create New Job Card' }}{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('job_card_dashboard') }}">Job Cards</a> › {{ 'Edit #' ~ jc.job_card_number if jc and jc.id else 'New Job Card' }}{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <p class="eyebrow">QUICK SERVICE JOB CARD</p>
-    <h1>{{ 'Edit Job Card #' ~ jc.job_card_number if jc else 'Create New Job Card' }}</h1>
+    <h1>{{ 'Edit Job Card #' ~ jc.job_card_number if jc and jc.id else 'Create New Job Card' }}</h1>
     <p class="muted">Digital motorcycle service intake, receipt inspection, and job checklist. Creating a Job Card never deducts stock.</p>
   </div>
-  <a class="btn btn-outline" href="{{ url_for('job_card_detail', jc_id=jc.id) if jc else url_for('job_card_dashboard') }}">← Back</a>
+  <a class="btn btn-outline" href="{{ url_for('job_card_detail', jc_id=jc.id) if jc and jc.id else url_for('job_card_dashboard') }}">← Back</a>
 </div>
 
-{% if not jc %}
+{% if not (jc and jc.id) %}
 <div class="panel form-panel" style="margin-bottom:16px">
   <div class="panel-heading"><div><h2>Search Existing Customer / Vehicle</h2><p>Prefill customer &amp; motorcycle details by name, mobile, or registration number.</p></div></div>
   <div style="display:flex;gap:10px;flex-wrap:wrap">
@@ -227,8 +227,8 @@
   </div>
 
   <div class="form-actions">
-    <a class="btn btn-outline" href="{{ url_for('job_card_detail', jc_id=jc.id) if jc else url_for('job_card_dashboard') }}">Cancel</a>
-    <button class="btn btn-primary" type="submit">{{ 'Save Job Card Changes' if jc else 'Save Job Card' }}</button>
+    <a class="btn btn-outline" href="{{ url_for('job_card_detail', jc_id=jc.id) if jc and jc.id else url_for('job_card_dashboard') }}">Cancel</a>
+    <button class="btn btn-primary" type="submit">{{ 'Save Job Card Changes' if jc and jc.id else 'Save Job Card' }}</button>
   </div>
 </form>
 

@@ -479,4 +479,114 @@
       stepNumericInputByOne(target, -1);
     }
   });
+
+  // Global form validation error highlighting, inline messages, scroll/focus, and auto-clear
+  function resolveErrorElement(err) {
+    if (!err) return null;
+    let scope = document;
+    if (err.row_index !== null && err.row_index !== undefined && err.row_index !== "") {
+      const idx = Number(err.row_index);
+      let selector = "tbody tr.line-row";
+      if (err.row_group === "labour") selector = "#labour-rows tr";
+      else if (err.row_group === "purchase") selector = "#purchase-rows tr";
+      else if (err.row_group === "part") selector = "#sale-rows tr, #service-part-rows tr";
+      const rows = document.querySelectorAll(selector);
+      if (rows[idx]) scope = rows[idx];
+    }
+    if (err.field) {
+      const el = scope.querySelector(`[name="${CSS.escape(err.field)}"]`);
+      if (el) return { el, row: scope !== document ? scope : el.closest("tr") };
+    }
+    if (scope !== document) {
+      const fallback = scope.querySelector("select, input");
+      return { el: fallback, row: scope };
+    }
+    return null;
+  }
+
+  function applyServerValidationErrors() {
+    const dataEl = document.getElementById("form-validation-errors-data");
+    if (!dataEl) return;
+    let errors = [];
+    try {
+      errors = JSON.parse(dataEl.textContent || "[]");
+    } catch (_e) {
+      return;
+    }
+    if (!Array.isArray(errors) || !errors.length) return;
+
+    let firstTarget = null;
+    errors.forEach((err) => {
+      const resolved = resolveErrorElement(err);
+      if (!resolved || !resolved.el) return;
+      const { el, row } = resolved;
+      el.classList.add("field-invalid");
+      el.setAttribute("aria-invalid", "true");
+      if (row) row.classList.add("row-invalid");
+
+      const host = el.closest("label") || el.parentElement;
+      if (host && !host.querySelector(`.field-error-msg[data-for="${el.name}"]`)) {
+        const msgEl = document.createElement("span");
+        msgEl.className = "field-error-msg";
+        msgEl.dataset.for = el.name || "";
+        msgEl.textContent = err.message;
+        if (err.action_url) {
+          const link = document.createElement("a");
+          link.href = err.action_url;
+          link.target = "_blank";
+          link.rel = "noopener";
+          link.className = "validation-action-link";
+          link.textContent = `${err.action_label || "Edit Item GST Settings"} ↗`;
+          msgEl.appendChild(document.createTextNode(" "));
+          msgEl.appendChild(link);
+        }
+        host.appendChild(msgEl);
+      }
+      if (!firstTarget) firstTarget = el;
+    });
+
+    if (firstTarget) {
+      const detailsParent = firstTarget.closest("details");
+      if (detailsParent) detailsParent.open = true;
+      firstTarget.scrollIntoView({ behavior: "smooth", block: "center" });
+      try { firstTarget.focus({ preventScroll: true }); } catch (_e) {}
+    }
+
+    document.querySelectorAll(".validation-jump-link").forEach((link) => {
+      link.addEventListener("click", (e) => {
+        e.preventDefault();
+        const resolved = resolveErrorElement({
+          field: link.dataset.focusField || "",
+          row_group: link.dataset.rowGroup || "",
+          row_index: link.dataset.rowIndex !== "" ? Number(link.dataset.rowIndex) : null,
+        });
+        if (resolved && resolved.el) {
+          const detailsParent = resolved.el.closest("details");
+          if (detailsParent) detailsParent.open = true;
+          resolved.el.scrollIntoView({ behavior: "smooth", block: "center" });
+          try { resolved.el.focus({ preventScroll: true }); } catch (_e) {}
+        }
+      });
+    });
+
+    document.addEventListener("input", clearFieldErrorOnEdit);
+    document.addEventListener("change", clearFieldErrorOnEdit);
+  }
+
+  function clearFieldErrorOnEdit(event) {
+    const el = event.target;
+    if (!(el instanceof HTMLElement) || !el.classList.contains("field-invalid")) return;
+    el.classList.remove("field-invalid");
+    el.removeAttribute("aria-invalid");
+    const host = el.closest("label") || el.parentElement;
+    host?.querySelector(`.field-error-msg[data-for="${el.getAttribute("name") || ""}"]`)?.remove();
+    const row = el.closest("tr");
+    if (row && !row.querySelector(".field-invalid")) row.classList.remove("row-invalid");
+  }
+
+  // Trigger recalculation on restored forms so totals match preserved line items
+  if (typeof recalcForm === "function") {
+    document.querySelectorAll("form[data-line-form]").forEach((f) => recalcForm(f));
+  }
+  applyServerValidationErrors();
 })();

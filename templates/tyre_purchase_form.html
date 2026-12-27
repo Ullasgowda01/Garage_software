@@ -1,17 +1,17 @@
 {% extends 'base.html' %}
-{% block title %}{{ 'Edit Tyre Purchase ' ~ purchase.purchase_no if purchase else 'Receive Tyre Stock' }}{% endblock %}
-{% block breadcrumb %}<a href="{{ url_for('tyre_purchases_list') }}">Tyre Purchases</a> › {{ 'Edit ' ~ purchase.purchase_no if purchase else 'Receive Tyre Stock' }}{% endblock %}
+{% block title %}{{ 'Edit Tyre Purchase ' ~ purchase.purchase_no if purchase and purchase.id else 'Receive Tyre Stock' }}{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('tyre_purchases_list') }}">Tyre Purchases</a> › {{ 'Edit ' ~ purchase.purchase_no if purchase and purchase.id else 'Receive Tyre Stock' }}{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <p class="eyebrow">TYRE PURCHASE &amp; RECEIVING</p>
-    <h1>{{ 'Edit tyre purchase ' ~ purchase.purchase_no if purchase else 'Receive tyre stock' }}</h1>
-    <p class="muted">{{ 'Update supplier details, received tyre quantities or purchase rates. Stock is adjusted atomically.' if purchase else 'Select existing tyres or create a new tyre, enter quantities and save. Stock increases after saving.' }}</p>
+    <h1>{{ 'Edit tyre purchase ' ~ purchase.purchase_no if purchase and purchase.id else 'Receive tyre stock' }}</h1>
+    <p class="muted">{{ 'Update supplier details, received tyre quantities or purchase rates. Stock is adjusted atomically.' if purchase and purchase.id else 'Select existing tyres or create a new tyre, enter quantities and save. Stock increases after saving.' }}</p>
   </div>
   <a class="btn btn-outline" href="{{ url_for('tyre_purchases_list') }}">← Back to tyre purchases</a>
 </div>
 
-<form method="post" class="stack-form" data-line-form data-quick-create-url="{{ url_for('quick_create_tyre') }}"{% if purchase %} data-confirm-edit="Save changes to tyre purchase {{ purchase.purchase_no }}? Stock will be recalculated."{% endif %}>
+<form method="post" class="stack-form" data-line-form data-quick-create-url="{{ url_for('quick_create_tyre') }}"{% if purchase and purchase.id %} data-confirm-edit="Save changes to tyre purchase {{ purchase.purchase_no }}? Stock will be recalculated."{% endif %}>
   <div class="panel form-panel">
     <h2>Supplier details</h2>
     <div class="form-grid three">
@@ -102,11 +102,11 @@
 
   <div class="form-actions">
     <a class="btn btn-outline" href="{{ url_for('tyre_purchases_list') }}">Cancel</a>
-    <button class="btn btn-primary" type="submit">{{ 'Save tyre purchase changes' if purchase else 'Save purchase & increase tyre stock' }}</button>
+    <button class="btn btn-primary" type="submit">{{ 'Save tyre purchase changes' if purchase and purchase.id else 'Save purchase & increase tyre stock' }}</button>
   </div>
 </form>
 
-{% if purchase %}
+{% if purchase and purchase.id %}
 <section class="backup-panel">
   {% set doc_no = purchase.purchase_no %}
   {% set is_purchase = True %}

@@ -1,21 +1,21 @@
 {% extends 'base.html' %}
-{% block title %}{{ 'Edit Sales Bill ' ~ bill.invoice_no if bill else 'New Sales Bill' }}{% endblock %}
-{% block breadcrumb %}<a href="{{ url_for('sales_list') }}">Sales</a> › {{ 'Edit ' ~ bill.invoice_no if bill else 'New Bill' }}{% endblock %}
+{% block title %}{{ 'Edit Sales Bill ' ~ bill.invoice_no if bill and bill.id else 'New Sales Bill' }}{% endblock %}
+{% block breadcrumb %}<a href="{{ url_for('sales_list') }}">Sales</a> › {{ 'Edit ' ~ bill.invoice_no if bill and bill.id else 'New Bill' }}{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
     <p class="eyebrow">SPARE PARTS SALES</p>
-    <h1>{{ 'Edit sales bill ' ~ bill.invoice_no if bill else 'Create sales bill' }}</h1>
-    <p class="muted">{{ 'Update customer details, items or amounts. Stock differences are adjusted atomically.' if bill else 'Choose the items, enter the quantity and save the bill. Stock is deducted automatically.' }}</p>
+    <h1>{{ 'Edit sales bill ' ~ bill.invoice_no if bill and bill.id else 'Create sales bill' }}</h1>
+    <p class="muted">{{ 'Update customer details, items or amounts. Stock differences are adjusted atomically.' if bill and bill.id else 'Choose the items, enter the quantity and save the bill. Stock is deducted automatically.' }}</p>
   </div>
-  {% if bill %}
+  {% if bill and bill.id %}
   <a class="btn btn-outline" href="{{ url_for('sales_invoice', sale_id=bill.id) }}">← Back to invoice</a>
   {% endif %}
 </div>
-{% if not bill %}
+{% if not (bill and bill.id) %}
 <div class="workshop-photo"><img src="{{ url_for('static', filename='workshop-bay.webp') }}" alt="Motorcycle being serviced inside a professional workshop"><div class="workshop-photo-copy"><span>SWARNA GOWRI AUTO WORLD</span><strong>Every ride deserves<br>the right care.</strong><small>Multi-brand two-wheeler spares & service</small></div></div>
 {% endif %}
-<form method="post" class="stack-form" data-line-form{% if bill %} data-confirm-edit="Save changes to sales invoice {{ bill.invoice_no }}? Stock and totals will be recalculated."{% endif %}>
+<form method="post" class="stack-form" data-line-form{% if bill and bill.id %} data-confirm-edit="Save changes to sales invoice {{ bill.invoice_no }}? Stock and totals will be recalculated."{% endif %}>
   <div class="panel form-panel">
     <h2>Customer details</h2>
     <div class="form-grid three">
@@ -24,7 +24,7 @@
       <label>Invoice date<input type="date" name="sale_date" value="{{ bill.sale_date if bill else today }}" required></label>
       <label class="span-2">Address<input name="customer_address" maxlength="300" value="{{ bill.customer_address if bill else '' }}" placeholder="Customer address"></label>
       <label>Payment mode<select name="payment_mode">{% for mode in ['Cash', 'UPI', 'Card', 'Bank transfer', 'Credit'] %}<option {% if bill and bill.payment_mode == mode %}selected{% endif %}>{{ mode }}</option>{% endfor %}</select></label>
-      {% if not bill %}
+      {% if not (bill and bill.id) %}
       <label class="checkbox-label span-3"><input type="checkbox" name="whatsapp_consent" value="1"><span>Customer consents to receive WhatsApp invoice messages on this mobile number</span></label>
       {% endif %}
     </div>
@@ -104,8 +104,8 @@
   </div>
   {% include '_qr_selector.html' %}
   <div class="form-actions">
-    <a class="btn btn-outline" href="{{ url_for('sales_invoice', sale_id=bill.id) if bill else url_for('sales_list') }}">Cancel</a>
-    <button class="btn btn-primary" type="submit">{{ 'Save invoice changes' if bill else 'Save bill & deduct stock' }}</button>
+    <a class="btn btn-outline" href="{{ url_for('sales_invoice', sale_id=bill.id) if bill and bill.id else url_for('sales_list') }}">Cancel</a>
+    <button class="btn btn-primary" type="submit">{{ 'Save invoice changes' if bill and bill.id else 'Save bill & deduct stock' }}</button>
   </div>
 </form>
 <template id="sale-row-template">

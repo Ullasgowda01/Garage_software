@@ -176,7 +176,7 @@ class FullQAAuditTests(unittest.TestCase):
             "supplier_invoice_no": "SUP-BAD", "purchase_date": "2026-12-20",
             "part_id": str(p["id"]), "qty": "2", "rate": "510",
         })
-        self.assertIn("Changes could not be saved", resp.get_data(as_text=True))
+        self.assertIn("resulting stock would be negative", resp.get_data(as_text=True))
         with garage.db_conn() as conn:
             self.assertEqual(conn.execute("SELECT qty FROM parts WHERE id=?", (p["id"],)).fetchone()[0], 3)
             unchanged = conn.execute("SELECT supplier_invoice_no FROM purchases WHERE id=?", (pur["id"],)).fetchone()[0]
@@ -391,7 +391,7 @@ class FullQAAuditTests(unittest.TestCase):
             "part_no": "RPTBAD", "name": "=SUM(1+1) Part", "unit": "pcs",
             "purchase_price": "100", "sale_price": "200", "qty": "10", "min_qty": "2",
         })
-        self.assertEqual(r_bad_part.status_code, 200)
+        self.assertEqual(r_bad_part.status_code, 422)
 
         p = self._create_part("RPT1", "Clutch Oil", qty="10", purchase_price="100", sale_price="200")
         self.client.post("/sales/new", data={

@@ -301,9 +301,9 @@ class TyreModuleP3Tests(unittest.TestCase):
             data={
                 "customer_name": "Mahesh",
                 "customer_phone": "9876543212",
-                "vehicle_reg": "KA16XY9999",
+                "registration_no": "KA16XY9999",
                 "vehicle_model": "Pulsar 150",
-                "date_in": "2026-12-27",
+                "job_card_date": "2026-12-27",
                 "customer_complaints": "Replace rear tyre 100/90-17",
             },
             follow_redirects=True,

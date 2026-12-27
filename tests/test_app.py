@@ -112,7 +112,7 @@ class GarageWorkflowTests(unittest.TestCase):
             "sale_date": "2026-12-21", "payment_mode": "Cash", "discount": "0", "advance": "0",
             "part_id": str(part["id"]), "qty": "1.5", "rate": "400",
         })
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 422)
         with garage.db_conn() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM sales").fetchone()[0], 0)
             self.assertEqual(conn.execute("SELECT qty FROM parts WHERE id=?", (part["id"],)).fetchone()[0], 5)
@@ -124,7 +124,7 @@ class GarageWorkflowTests(unittest.TestCase):
             "sale_date": "2026-12-21", "payment_mode": "Cash", "discount": "0", "advance": "0",
             "part_id": str(part["id"]), "qty": "1", "rate": "400",
         })
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 422)
         with garage.db_conn() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM sales").fetchone()[0], 0)
 
@@ -135,7 +135,7 @@ class GarageWorkflowTests(unittest.TestCase):
             "service_date": "2026-12-21", "payment_mode": "Cash", "discount": "0", "advance": "0",
             "labour_name": "OIL CHANGE", "labour_amount": "100",
         })
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 422)
         with garage.db_conn() as conn:
             self.assertEqual(conn.execute("SELECT COUNT(*) FROM services").fetchone()[0], 0)
 
@@ -500,8 +500,8 @@ class GarageWorkflowTests(unittest.TestCase):
             "sale_date": "2026-12-23", "payment_mode": "Cash", "discount": "0", "advance": "0",
             "part_id": str(part["id"]), "qty": "10", "rate": "400",
         })
-        self.assertEqual(resp.status_code, 200)
-        self.assertIn("Changes could not be saved. No stock changes were applied.", resp.get_data(as_text=True))
+        self.assertEqual(resp.status_code, 422)
+        self.assertIn("Insufficient stock", resp.get_data(as_text=True))
         with garage.db_conn() as conn:
             self.assertEqual(conn.execute("SELECT qty FROM parts WHERE id=?", (part["id"],)).fetchone()[0], 3)
             unchanged = conn.execute("SELECT * FROM sales WHERE id=?", (sale["id"],)).fetchone()

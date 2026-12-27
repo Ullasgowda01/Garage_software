@@ -101,6 +101,7 @@
           %}<div class="flash {{ category }}">{{ message }}<button type="button" aria-label="Dismiss"
               data-dismiss>×</button></div>{% endfor %}</div>{% endif %}
         {% endwith %}
+        {% include '_form_errors.html' %}
         {% block content %}{% endblock %}
       </section>
       <footer class="footer"><span>© {{ today[:4] }} {{ shop.shop_name }}</span><span>Service · Spares · Genuine

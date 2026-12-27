@@ -1,0 +1,23 @@
+{% if form_errors %}
+<div class="validation-summary" role="alert" aria-live="assertive" data-validation-summary>
+  <div class="validation-summary-title">
+    <strong>Please fix the following {{ form_errors|length }} {{ 'issue' if form_errors|length == 1 else 'issues' }} (your entered data has been preserved):</strong>
+  </div>
+  <ul class="validation-summary-list">
+    {% for err in form_errors %}
+    <li>
+      <a href="#validation-focus" class="validation-jump-link"
+         data-focus-field="{{ err.field or '' }}"
+         data-row-group="{{ err.row_group or '' }}"
+         data-row-index="{{ err.row_index if err.row_index is not none else '' }}">
+        {% if err.section %}<span class="validation-sec-tag">{{ err.section }}:</span> {% endif %}{{ err.message }}
+      </a>
+      {% if err.action_url %}
+      <a href="{{ err.action_url }}" target="_blank" rel="noopener" class="validation-action-link">{{ err.action_label or 'Configure Item' }} ↗</a>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</div>
+<script type="application/json" id="form-validation-errors-data">{{ form_errors|tojson }}</script>
+{% endif %}
