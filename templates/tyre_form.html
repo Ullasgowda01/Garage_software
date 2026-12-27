@@ -63,6 +63,8 @@
     <label>Product image (optional) <input type="file" name="product_image" accept=".png,.jpg,.jpeg,.webp">{% if tyre and tyre.image_path %}<small class="field-help"><a class="text-link" href="{{ url_for('serve_tyre_image', filename=tyre.image_path) }}" target="_blank">View current image</a></small>{% endif %}</label>
     <label class="span-2">Notes <input name="notes" maxlength="500" value="{{ tyre.notes if tyre else '' }}" placeholder="Optional notes"></label>
   </div>
+  {% set loc_obj = tyre %}
+  {% include '_storage_location_fields.html' %}
   <div class="form-actions">
     <a class="btn btn-outline" href="{{ url_for('tyres_list') }}">Cancel</a>
     <button class="btn btn-primary" type="submit">Save tyre</button>

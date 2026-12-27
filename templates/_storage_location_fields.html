@@ -1,0 +1,25 @@
+<details class="panel form-panel" {% if loc_obj and (loc_obj.storage_store or loc_obj.storage_rack or loc_obj.storage_shelf or loc_obj.storage_row or loc_obj.storage_col or loc_obj.storage_bin) %}open{% endif %} style="margin-top:14px">
+  <summary style="cursor:pointer;font-weight:700;font-size:14px;color:#174da5;list-style:none">
+    Physical Storage Location (Optional) <span class="muted" style="font-weight:400;font-size:12px">— click to enter Store / Rack / Shelf / Row / Column / Bin</span>
+  </summary>
+  <div class="form-grid three" style="margin-top:14px">
+    <label>Store / Area
+      <input name="storage_store" maxlength="60" value="{{ loc_obj.storage_store if loc_obj else '' }}" placeholder="e.g. Main Store">
+    </label>
+    <label>Rack
+      <input name="storage_rack" maxlength="40" value="{{ loc_obj.storage_rack if loc_obj else '' }}" placeholder="e.g. R2">
+    </label>
+    <label>Shelf
+      <input name="storage_shelf" maxlength="40" value="{{ loc_obj.storage_shelf if loc_obj else '' }}" placeholder="e.g. S1">
+    </label>
+    <label>Row
+      <input name="storage_row" maxlength="40" value="{{ loc_obj.storage_row if loc_obj else '' }}" placeholder="e.g. 3">
+    </label>
+    <label>Column
+      <input name="storage_col" maxlength="40" value="{{ loc_obj.storage_col if loc_obj else '' }}" placeholder="e.g. 4">
+    </label>
+    <label>Bin / Position
+      <input name="storage_bin" maxlength="40" value="{{ loc_obj.storage_bin if loc_obj else '' }}" placeholder="e.g. B1">
+    </label>
+  </div>
+</details>

@@ -57,6 +57,8 @@ breadcrumb %}<a href="{{ url_for('parts_list') }}">Inventory</a> › {{ 'Edit Pa
                 value="{{ part.min_qty if part else '2' }}" required><small class="field-help">A low-stock alert appears
                 when stock reaches this level.</small></label>
     </div>
+    {% set loc_obj = part %}
+    {% include '_storage_location_fields.html' %}
     <div class="form-actions"><a class="btn btn-outline" href="{{ url_for('parts_list') }}">Cancel</a><button
             class="btn btn-primary" type="submit">Save spare part</button></div>
 </form>{% endblock %}

@@ -56,7 +56,7 @@
       <tbody>
         {% for t in tyres %}
         <tr>
-          <td><b>{{ t.name }}</b><small class="cell-sub">{{ t.part_no }}{% if t.brand %} · {{ t.brand }}{% endif %}{% if t.vehicle_category %} · {{ t.vehicle_category }}{% endif %}</small></td>
+          <td><b>{{ t.name }}</b><small class="cell-sub">{{ t.part_no }}{% if t.brand %} · {{ t.brand }}{% endif %}{% if t.vehicle_category %} · {{ t.vehicle_category }}{% endif %}{% if t|storage_location %}<br>{{ t|storage_location }}{% endif %}</small></td>
           <td>{{ t.model or '—' }} · {{ t.tyre_size or '—' }}<small class="cell-sub">{{ t.tube_type or 'Tubeless' }} · {{ t.position or 'Both' }}</small></td>
           <td>{{ '%g'|format(t.gst_rate or 0) }}%<small class="cell-sub">{{ t.tax_classification or 'Taxable' }}{% if t.hsn_code %} · HSN {{ t.hsn_code }}{% endif %}</small></td>
           <td>₹{{ '%.2f'|format(t.purchase_price) }}</td>

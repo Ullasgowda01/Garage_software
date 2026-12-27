@@ -725,10 +725,14 @@ def validate_document_type_eligibility(
     )
 
     if doc_type == "GST Tax Invoice":
-        if not gst_reg or reg_type in ("Composition", "Unregistered"):
+        if not gst_reg:
             raise ValueError(
-                f"Business GST registration is '{reg_type}' (or unregistered). Only a Regular GST-registered business can issue a GST Tax Invoice."
+                "Business GST registration is not enabled. Enable GST Registration in Business GST Configuration to issue a GST Tax Invoice, or select 'Non-GST Invoice'."
             )
+        if reg_type == "Composition":
+            raise ValueError("Composition-registered businesses cannot issue a GST Tax Invoice. Select 'Bill of Supply' instead.")
+        if reg_type == "Unregistered":
+            raise ValueError("Unregistered businesses cannot issue a GST Tax Invoice. Select 'Non-GST Invoice' instead.")
         if not shop_gstin or not shop_state:
             raise ValueError("Configure Shop GSTIN and State in Business GST Configuration before issuing a GST Tax Invoice.")
         if has_unconfigured:
@@ -788,8 +792,12 @@ def _extract_discount_and_gst_params(form: Any, default_is_gst: bool = False, de
     if is_gst_bill:
         reg_type = get_setting("gst_registration_type", "Regular").strip() or "Regular"
         gst_reg = get_setting("gst_registered", "0") == "1"
-        if not gst_reg or reg_type in ("Composition", "Unregistered"):
-            raise ValueError(f"Business GST registration is '{reg_type}' (or unregistered). Only a Regular GST-registered business can issue a GST tax invoice.")
+        if not gst_reg:
+            raise ValueError("Business GST registration is not enabled. Enable GST Registration in Business GST Configuration to issue a GST Tax Invoice, or select 'Non-GST Invoice'.")
+        if reg_type == "Composition":
+            raise ValueError("Composition-registered businesses cannot issue a GST Tax Invoice. Select 'Bill of Supply' instead.")
+        if reg_type == "Unregistered":
+            raise ValueError("Unregistered businesses cannot issue a GST Tax Invoice. Select 'Non-GST Invoice' instead.")
         if not shop_state:
             raise ValueError("Configure your Shop State in Business GST Configuration before creating a GST invoice.")
         if not place_of_supply:
@@ -889,7 +897,13 @@ def init_db() -> None:
                 "tax_classification=CASE WHEN gst_rate=0 AND tax_classification='Taxable' THEN 'Not yet configured' ELSE tax_classification END "
                 "WHERE gst_rate=0"
             )
+        for scol in ("storage_store", "storage_rack", "storage_shelf", "storage_row", "storage_col", "storage_bin"):
+            if scol not in part_cols:
+                conn.execute(f"ALTER TABLE parts ADD COLUMN {scol} TEXT NOT NULL DEFAULT ''")
         pur_cols = {row["name"] for row in conn.execute("PRAGMA table_info(purchases)").fetchall()}
+        for scol in ("storage_store", "storage_rack", "storage_shelf", "storage_row", "storage_col", "storage_bin"):
+            if scol not in pur_cols:
+                conn.execute(f"ALTER TABLE purchases ADD COLUMN {scol} TEXT NOT NULL DEFAULT ''")
         if "purchase_channel" not in pur_cols:
             conn.execute("ALTER TABLE purchases ADD COLUMN purchase_channel TEXT NOT NULL DEFAULT 'general'")
         if "supplier_gstin" not in pur_cols:
@@ -1231,6 +1245,40 @@ def format_inr(value: Any) -> str:
     return f"{'-' if neg else ''}₹{whole_str}.{frac_str}"
 
 
+@app.template_filter("storage_location")
+def format_storage_location(row: Any) -> str:
+    if not row:
+        return ""
+    labels = (
+        ("storage_store", "Store"),
+        ("storage_rack", "Rack"),
+        ("storage_shelf", "Shelf"),
+        ("storage_row", "Row"),
+        ("storage_col", "Column"),
+        ("storage_bin", "Bin"),
+    )
+    parts_out = []
+    for key, label in labels:
+        try:
+            val = str(row[key] or "").strip()
+        except (KeyError, IndexError, TypeError):
+            val = ""
+        if val:
+            parts_out.append(f"{label}: {val}")
+    return " | ".join(parts_out)
+
+
+def extract_storage_location(data: Any) -> dict[str, str]:
+    return {
+        "storage_store": str(data.get("storage_store", "") or "").strip()[:60],
+        "storage_rack": str(data.get("storage_rack", "") or "").strip()[:40],
+        "storage_shelf": str(data.get("storage_shelf", "") or "").strip()[:40],
+        "storage_row": str(data.get("storage_row", "") or "").strip()[:40],
+        "storage_col": str(data.get("storage_col", "") or "").strip()[:40],
+        "storage_bin": str(data.get("storage_bin", "") or "").strip()[:40],
+    }
+
+
 @app.context_processor
 def inject_shop_details():
     keys = ["shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone", "business_type"]
@@ -1246,6 +1294,7 @@ def inject_shop_details():
         "shop_state": get_setting("shop_state", "Karnataka"),
         "gst_price_basis": get_setting("gst_price_basis", "exclusive"),
         "gst_registered": get_setting("gst_registered", "0") == "1",
+        "gst_registration_type": get_setting("gst_registration_type", "Regular"),
     }
 
 
@@ -1816,6 +1865,7 @@ def part_form(part_id: int | None = None):
             hsn_code = validate_hsn_code(request.form.get("hsn_code", ""))
             selling_price_basis = validate_selling_price_basis(request.form.get("selling_price_basis", "inherit"))
             tax_config_status = derive_tax_config_status(tax_classification, request.form.get("tax_config_status"))
+            loc = extract_storage_location(request.form)
             qty, min_qty = qty_value(request.form.get("qty")), qty_value(request.form.get("min_qty"))
             if qty < 0 or min_qty < 0:
                 raise ValueError("Stock and minimum stock must be whole numbers between 0 and 999999.")
@@ -1827,16 +1877,16 @@ def part_form(part_id: int | None = None):
                 if part:
                     before = float(part["qty"])
                     conn.execute(
-                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,gst_rate=?,hsn_code=?,tax_classification=?,selling_price_basis=?,tax_config_status=?,updated_at=? WHERE id=?",
-                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, gst_rate, hsn_code, tax_classification, selling_price_basis, tax_config_status, now_text(), part_id),
+                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,gst_rate=?,hsn_code=?,tax_classification=?,selling_price_basis=?,tax_config_status=?,storage_store=?,storage_rack=?,storage_shelf=?,storage_row=?,storage_col=?,storage_bin=?,updated_at=? WHERE id=?",
+                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, gst_rate, hsn_code, tax_classification, selling_price_basis, tax_config_status, loc["storage_store"], loc["storage_rack"], loc["storage_shelf"], loc["storage_row"], loc["storage_col"], loc["storage_bin"], now_text(), part_id),
                     )
                     change = round(qty - before, 3)
                     if change:
                         record_stock_movement(conn, part_id, "ADJUSTMENT", "MANUAL", change, before, qty, "Manual stock correction")
                 else:
                     cur = conn.execute(
-                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,selling_price_basis,tax_config_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, "spare_part", gst_rate, hsn_code, tax_classification, selling_price_basis, tax_config_status, now_text(), now_text()),
+                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,selling_price_basis,tax_config_status,storage_store,storage_rack,storage_shelf,storage_row,storage_col,storage_bin,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (part_no, name, brand, category, unit, purchase_price, sale_price, qty, min_qty, "spare_part", gst_rate, hsn_code, tax_classification, selling_price_basis, tax_config_status, loc["storage_store"], loc["storage_rack"], loc["storage_shelf"], loc["storage_row"], loc["storage_col"], loc["storage_bin"], now_text(), now_text()),
                     )
                     new_id = int(cur.lastrowid)
                     if qty:
@@ -2171,15 +2221,18 @@ def tyre_add_receive():
         try:
             with db_conn() as conn:
                 cleaned = _validate_tyre_payload(request.form, conn, tyre_id=None, require_qty=True)
+                loc = extract_storage_location(request.form)
                 uploaded_img = validate_and_save_tyre_image(request.files.get("product_image"), TYRE_IMAGES_DIR)
                 t_cfg_status = derive_tax_config_status(cleaned["tax_classification"], request.form.get("tax_config_status"))
                 cur = conn.execute(
-                    "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,selling_price_basis,tax_config_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,selling_price_basis,tax_config_status,storage_store,storage_rack,storage_shelf,storage_row,storage_col,storage_bin,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         cleaned["part_no"], cleaned["name"], cleaned["brand"], cleaned["category"],
                         cleaned["unit"], cleaned["purchase_price"], cleaned["sale_price"],
                         cleaned["qty"], cleaned["min_qty"], "tyre", cleaned["gst_rate"],
-                        cleaned["hsn_code"], cleaned["tax_classification"], cleaned["price_basis"], t_cfg_status, now_text(), now_text(),
+                        cleaned["hsn_code"], cleaned["tax_classification"], cleaned["price_basis"], t_cfg_status,
+                        loc["storage_store"], loc["storage_rack"], loc["storage_shelf"], loc["storage_row"], loc["storage_col"], loc["storage_bin"],
+                        now_text(), now_text(),
                     ),
                 )
                 new_id = int(cur.lastrowid)
@@ -2220,8 +2273,8 @@ def tyre_add_receive():
                         )
                         purchase_no = next_number("PUR", "purchases", "purchase_no")
                         p_cur = conn.execute(
-                            "INSERT INTO purchases(purchase_no,purchase_date,supplier_name,supplier_phone,supplier_invoice_no,supplier_gstin,supplier_state,subtotal,taxable_total,cgst_total,sgst_total,igst_total,tax_total,grand_total,purchase_channel,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                            (purchase_no, purchase_date, supplier, phone, invoice_ref, supplier_gstin, supplier_state, ptax["subtotal"], ptax["taxable_total"], ptax["cgst_total"], ptax["sgst_total"], ptax["igst_total"], ptax["tax_total"], ptax["total"], "tyre", cleaned["notes"], now_text()),
+                            "INSERT INTO purchases(purchase_no,purchase_date,supplier_name,supplier_phone,supplier_invoice_no,supplier_gstin,supplier_state,subtotal,taxable_total,cgst_total,sgst_total,igst_total,tax_total,grand_total,purchase_channel,notes,storage_store,storage_rack,storage_shelf,storage_row,storage_col,storage_bin,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (purchase_no, purchase_date, supplier, phone, invoice_ref, supplier_gstin, supplier_state, ptax["subtotal"], ptax["taxable_total"], ptax["cgst_total"], ptax["sgst_total"], ptax["igst_total"], ptax["tax_total"], ptax["total"], "tyre", cleaned["notes"], loc["storage_store"], loc["storage_rack"], loc["storage_shelf"], loc["storage_row"], loc["storage_col"], loc["storage_bin"], now_text()),
                         )
                         pid_row = int(p_cur.lastrowid)
                         ln = ptax["lines"][0]
@@ -2252,18 +2305,21 @@ def tyre_form(tyre_id: int | None = None):
         try:
             with db_conn() as conn:
                 cleaned = _validate_tyre_payload(request.form, conn, tyre_id=tyre_id, require_qty=True)
+                loc = extract_storage_location(request.form)
                 uploaded_img = validate_and_save_tyre_image(request.files.get("product_image"), TYRE_IMAGES_DIR)
                 image_path = uploaded_img or (tyre["image_path"] if tyre else "")
                 if tyre:
                     before = float(tyre["qty"])
                     t_cfg_status = derive_tax_config_status(cleaned["tax_classification"], request.form.get("tax_config_status"))
                     conn.execute(
-                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,gst_rate=?,hsn_code=?,tax_classification=?,selling_price_basis=?,tax_config_status=?,updated_at=? WHERE id=?",
+                        "UPDATE parts SET part_no=?,name=?,brand=?,category=?,unit=?,purchase_price=?,sale_price=?,qty=?,min_qty=?,gst_rate=?,hsn_code=?,tax_classification=?,selling_price_basis=?,tax_config_status=?,storage_store=?,storage_rack=?,storage_shelf=?,storage_row=?,storage_col=?,storage_bin=?,updated_at=? WHERE id=?",
                         (
                             cleaned["part_no"], cleaned["name"], cleaned["brand"], cleaned["category"],
                             cleaned["unit"], cleaned["purchase_price"], cleaned["sale_price"],
                             cleaned["qty"], cleaned["min_qty"], cleaned["gst_rate"],
-                            cleaned["hsn_code"], cleaned["tax_classification"], cleaned["price_basis"], t_cfg_status, now_text(), tyre_id,
+                            cleaned["hsn_code"], cleaned["tax_classification"], cleaned["price_basis"], t_cfg_status,
+                            loc["storage_store"], loc["storage_rack"], loc["storage_shelf"], loc["storage_row"], loc["storage_col"], loc["storage_bin"],
+                            now_text(), tyre_id,
                         ),
                     )
                     conn.execute(
@@ -2294,12 +2350,14 @@ def tyre_form(tyre_id: int | None = None):
                 else:
                     t_cfg_status = derive_tax_config_status(cleaned["tax_classification"], request.form.get("tax_config_status"))
                     cur = conn.execute(
-                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,selling_price_basis,tax_config_status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "INSERT INTO parts(part_no,name,brand,category,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,selling_price_basis,tax_config_status,storage_store,storage_rack,storage_shelf,storage_row,storage_col,storage_bin,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             cleaned["part_no"], cleaned["name"], cleaned["brand"], cleaned["category"],
                             cleaned["unit"], cleaned["purchase_price"], cleaned["sale_price"],
                             cleaned["qty"], cleaned["min_qty"], "tyre", cleaned["gst_rate"],
-                            cleaned["hsn_code"], cleaned["tax_classification"], cleaned["price_basis"], t_cfg_status, now_text(), now_text(),
+                            cleaned["hsn_code"], cleaned["tax_classification"], cleaned["price_basis"], t_cfg_status,
+                            loc["storage_store"], loc["storage_rack"], loc["storage_shelf"], loc["storage_row"], loc["storage_col"], loc["storage_bin"],
+                            now_text(), now_text(),
                         ),
                     )
                     new_id = int(cur.lastrowid)
@@ -2685,11 +2743,13 @@ def _purchase_new_impl(channel: str = "general"):
                 advance=0,
             )
             subtotal = ptax["subtotal"]
+            loc = extract_storage_location(request.form)
+            has_loc = any(loc.values())
             purchase_no = next_number("PUR", "purchases", "purchase_no")
             with db_conn() as conn:
                 cur = conn.execute(
-                    "INSERT INTO purchases(purchase_no,purchase_date,supplier_name,supplier_phone,supplier_invoice_no,supplier_gstin,supplier_state,subtotal,taxable_total,cgst_total,sgst_total,igst_total,tax_total,grand_total,purchase_channel,notes,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (purchase_no, purchase_date, supplier, phone, invoice_ref, supplier_gstin, supplier_state, subtotal, ptax["taxable_total"], ptax["cgst_total"], ptax["sgst_total"], ptax["igst_total"], ptax["tax_total"], ptax["total"], channel, notes, now_text()),
+                    "INSERT INTO purchases(purchase_no,purchase_date,supplier_name,supplier_phone,supplier_invoice_no,supplier_gstin,supplier_state,subtotal,taxable_total,cgst_total,sgst_total,igst_total,tax_total,grand_total,purchase_channel,notes,storage_store,storage_rack,storage_shelf,storage_row,storage_col,storage_bin,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (purchase_no, purchase_date, supplier, phone, invoice_ref, supplier_gstin, supplier_state, subtotal, ptax["taxable_total"], ptax["cgst_total"], ptax["sgst_total"], ptax["igst_total"], ptax["tax_total"], ptax["total"], channel, notes, loc["storage_store"], loc["storage_rack"], loc["storage_shelf"], loc["storage_row"], loc["storage_col"], loc["storage_bin"], now_text()),
                 )
                 purchase_id = int(cur.lastrowid)
                 for ln in ptax["lines"]:
@@ -2708,7 +2768,13 @@ def _purchase_new_impl(channel: str = "general"):
                         ),
                     )
                     # Purchase GST never overwrites customer-facing parts.gst_rate
-                    conn.execute("UPDATE parts SET qty=?,purchase_price=?,updated_at=? WHERE id=?", (after, rate, now_text(), part_id))
+                    if has_loc:
+                        conn.execute(
+                            "UPDATE parts SET qty=?,purchase_price=?,storage_store=?,storage_rack=?,storage_shelf=?,storage_row=?,storage_col=?,storage_bin=?,updated_at=? WHERE id=?",
+                            (after, rate, loc["storage_store"], loc["storage_rack"], loc["storage_shelf"], loc["storage_row"], loc["storage_col"], loc["storage_bin"], now_text(), part_id),
+                        )
+                    else:
+                        conn.execute("UPDATE parts SET qty=?,purchase_price=?,updated_at=? WHERE id=?", (after, rate, now_text(), part_id))
                     record_stock_movement(conn, part_id, "PURCHASE", purchase_no, qty, before, after, "Tyre stock received" if is_tyre else "Stock received", purchase_date)
             flash(f"Purchase {purchase_no} saved. Stock has been increased automatically.", "success")
             return redirect(url_for("tyre_purchases_list" if is_tyre else "purchases_list"))
@@ -2845,9 +2911,10 @@ def _purchase_edit_impl(purchase_id: int, channel: str | None = None):
                     "tax_total": float(purchase["tax_total"] or 0),
                     "grand_total": float(purchase["grand_total"] or purchase["subtotal"]),
                 }
+                loc = extract_storage_location(request.form)
                 conn.execute(
-                    "UPDATE purchases SET purchase_date=?,supplier_name=?,supplier_phone=?,supplier_invoice_no=?,supplier_gstin=?,supplier_state=?,subtotal=?,taxable_total=?,cgst_total=?,sgst_total=?,igst_total=?,tax_total=?,grand_total=?,notes=?,updated_at=? WHERE id=?",
-                    (purchase_date, supplier, phone, invoice_ref, supplier_gstin, supplier_state, subtotal, ptax["taxable_total"], ptax["cgst_total"], ptax["sgst_total"], ptax["igst_total"], ptax["tax_total"], ptax["total"], notes, now_text(), purchase_id),
+                    "UPDATE purchases SET purchase_date=?,supplier_name=?,supplier_phone=?,supplier_invoice_no=?,supplier_gstin=?,supplier_state=?,subtotal=?,taxable_total=?,cgst_total=?,sgst_total=?,igst_total=?,tax_total=?,grand_total=?,notes=?,storage_store=?,storage_rack=?,storage_shelf=?,storage_row=?,storage_col=?,storage_bin=?,updated_at=? WHERE id=?",
+                    (purchase_date, supplier, phone, invoice_ref, supplier_gstin, supplier_state, subtotal, ptax["taxable_total"], ptax["cgst_total"], ptax["sgst_total"], ptax["igst_total"], ptax["tax_total"], ptax["total"], notes, loc["storage_store"], loc["storage_rack"], loc["storage_shelf"], loc["storage_row"], loc["storage_col"], loc["storage_bin"], now_text(), purchase_id),
                 )
                 new_items = conn.execute("SELECT * FROM purchase_items WHERE purchase_id=? ORDER BY id", (purchase_id,)).fetchall()
                 new_snapshot = {
