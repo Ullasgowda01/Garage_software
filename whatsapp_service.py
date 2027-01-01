@@ -198,6 +198,13 @@ def _safe_error_detail(response: requests.Response) -> str:
         if isinstance(err, dict):
             msg = str(err.get("message") or "").strip()
             code = err.get("code")
+            low = msg.lower()
+            if code == 190 or "invalid oauth access token" in low or "error validating access token" in low:
+                return f"WhatsApp Access Token is invalid or expired (code {code or 190}). Update it in Settings → WhatsApp Automation."
+            if code in (131047, 131026) or "re-engagement" in low or "24 hour" in low or "outside the allowed window" in low:
+                return f"Customer is outside the 24-hour free-form messaging window (code {code}). Enable 'Use approved message template' to send this invoice PDF."
+            if code in (132000, 132001, 132005, 132007, 132012, 132015) or "template" in low and ("not exist" in low or "not approved" in low or "paused" in low):
+                return f"WhatsApp template is not approved or unavailable (code {code}): {msg}"
             if msg:
                 return f"{msg} (code {code})" if code is not None else msg
     except Exception:
@@ -412,13 +419,29 @@ class WhatsAppCloudClient:
         template_body_params: list[str] | None = None,
     ) -> dict[str, Any]:
         """Upload PDF and send via WhatsApp Cloud API. Never raises for API/network errors."""
-        if not self.is_configured():
+        if not self.access_token:
             return {
                 "ok": False,
                 "status": "Not configured",
                 "media_id": "",
                 "wa_message_id": "",
-                "error": "WhatsApp Business Cloud API credentials are not configured.",
+                "error": "WhatsApp Access Token is missing. Configure it in Settings → WhatsApp Automation.",
+            }
+        if not self.phone_number_id:
+            return {
+                "ok": False,
+                "status": "Not configured",
+                "media_id": "",
+                "wa_message_id": "",
+                "error": "WhatsApp Phone Number ID is missing. Configure it in Settings → WhatsApp Automation.",
+            }
+        if use_template and not template_name.strip():
+            return {
+                "ok": False,
+                "status": "Failed",
+                "media_id": "",
+                "wa_message_id": "",
+                "error": "Approved WhatsApp template name is required when sending outside the 24-hour customer window.",
             }
         _, wa_digits = normalize_indian_mobile(to_phone)
         if not wa_digits:
@@ -432,7 +455,7 @@ class WhatsAppCloudClient:
         media_id = ""
         try:
             media_id = self.upload_media(pdf_path, filename)
-            if use_template and template_name.strip():
+            if use_template:
                 msg_id = self.send_template_document_message(
                     to_digits=wa_digits,
                     media_id=media_id,

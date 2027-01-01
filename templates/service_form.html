@@ -235,6 +235,9 @@
     {% include '_qr_selector.html' %}
     <div class="form-actions">
         <a class="btn btn-outline" href="{{ url_for('service_invoice', service_id=bill.id) if bill and bill.id else url_for('services_list') }}">Cancel</a>
+        {% if dev_preview_enabled %}
+        <button class="btn btn-outline btn-small" type="submit" formaction="{{ url_for('dev_test_non_gst_preview', kind='service') }}" formtarget="_blank" formnovalidate>Test Non-GST Preview — NOT VALID FOR TAX OR ACCOUNTING</button>
+        {% endif %}
         <button class="btn btn-primary" type="submit">{{ 'Save invoice changes' if bill and bill.id else 'Save service & deduct used parts' }}</button>
     </div>
 </form>

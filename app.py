@@ -1319,9 +1319,22 @@ def extract_storage_location(data: Any) -> dict[str, str]:
     }
 
 
+def is_dev_preview_enabled() -> bool:
+    """Allow Test Non-GST Preview only in development/testing mode, never in frozen production builds."""
+    import sys as _sys
+    if getattr(_sys, "frozen", False) and os.environ.get("SG_DEV_PREVIEW") != "1":
+        return False
+    return bool(
+        app.debug
+        or app.testing
+        or os.environ.get("FLASK_ENV") == "development"
+        or os.environ.get("SG_DEV_PREVIEW") == "1"
+    )
+
+
 @app.context_processor
 def inject_shop_details():
-    keys = ["shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone", "business_type"]
+    keys = ["shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone", "business_type", "legal_business_name"]
     return {
         "shop": {key: get_setting(key, "") for key in keys},
         "today": date.today().isoformat(),
@@ -1336,11 +1349,12 @@ def inject_shop_details():
         "gst_registered": get_setting("gst_registered", "0") == "1",
         "gst_registration_type": get_setting("gst_registration_type", "Regular"),
         "shop_gstin": get_setting("gstin", ""),
+        "dev_preview_enabled": is_dev_preview_enabled(),
     }
 
 
 def get_shop_dict() -> dict[str, str]:
-    keys = ["shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone", "business_type"]
+    keys = ["shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone", "business_type", "legal_business_name", "gstin", "shop_state"]
     return {key: get_setting(key, "") for key in keys}
 
 
@@ -1635,7 +1649,18 @@ def attempt_whatsapp_delivery(
         bill = conn.execute(f"SELECT * FROM {table} WHERE id=?", (bill_id,)).fetchone()
         if not bill:
             return {"ok": False, "status": "Failed", "error": "Invoice not found."}
-        items = conn.execute(f"SELECT * FROM {items_table} WHERE {fk_col}=? ORDER BY id", (bill_id,)).fetchall()
+        if kind == "service":
+            items = conn.execute(
+                "SELECT si.*, COALESCE(p.part_no, '') AS part_no, COALESCE(p.unit, 'pcs') AS unit FROM service_items si "
+                "LEFT JOIN parts p ON p.id=si.part_id WHERE si.service_id=? ORDER BY si.id",
+                (bill_id,),
+            ).fetchall()
+        else:
+            items = conn.execute(
+                "SELECT si.*, COALESCE(p.unit, 'pcs') AS unit FROM sale_items si "
+                "LEFT JOIN parts p ON p.id=si.part_id WHERE si.sale_id=? ORDER BY si.id",
+                (bill_id,),
+            ).fetchall()
         rev_count = get_revision_count(conn, kind, bill_id)
 
     shop = get_shop_dict()
@@ -3128,6 +3153,11 @@ def _sale_new_impl(channel: str = "general"):
                 )
                 qr_sel = resolve_invoice_qr_selection(conn, request.form, "Tyre Sales" if is_tyre else "Spare Parts Sales", payment_mode)
                 customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None, gstin=tax_params["customer_gstin"])
+                if not tax_params["customer_gstin"] and customer_id:
+                    cust_gst_row = conn.execute("SELECT gstin FROM customers WHERE id=?", (customer_id,)).fetchone()
+                    if cust_gst_row and (cust_gst_row["gstin"] or "").strip():
+                        tax_params["customer_gstin"] = cust_gst_row["gstin"].strip().upper()
+                        tax_params["supply_type"] = "B2B"
                 cur = conn.execute(
                     "INSERT INTO sales(invoice_no,sale_date,customer_id,customer_name,customer_phone,customer_address,"
                     "subtotal,discount,advance,total,payment_mode,sale_channel,notes,"
@@ -3172,7 +3202,11 @@ def _sale_new_impl(channel: str = "general"):
                     conn.execute("UPDATE parts SET qty=?,updated_at=? WHERE id=?", (after, now_text(), part_id))
                     record_stock_movement(conn, part_id, "SALE", invoice_no, -qty, before, after, "Sold to customer", sale_date)
                 bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
-                items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
+                items = conn.execute(
+            "SELECT si.*, COALESCE(p.unit, 'pcs') AS unit FROM sale_items si "
+            "LEFT JOIN parts p ON p.id=si.part_id WHERE si.sale_id=? ORDER BY si.id",
+            (sale_id,),
+        ).fetchall()
             ensure_invoice_pdf("sales", bill, items, revision_count=0)
             flash(f"Sales invoice {invoice_no} created. Stock deducted automatically.", "success")
             if get_setting("whatsapp_auto_send", "0") == "1" and whatsapp_consent and customer_phone:
@@ -3449,7 +3483,11 @@ def sales_invoice(sale_id: int):
         bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
         if not bill:
             abort(404)
-        items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
+        items = conn.execute(
+            "SELECT si.*, COALESCE(p.unit, 'pcs') AS unit FROM sale_items si "
+            "LEFT JOIN parts p ON p.id=si.part_id WHERE si.sale_id=? ORDER BY si.id",
+            (sale_id,),
+        ).fetchall()
         revisions = get_revisions(conn, "sales", sale_id)
         rev_count = get_revision_count(conn, "sales", sale_id)
         wa_ctx = get_invoice_whatsapp_context(conn, "sales", bill)
@@ -3462,7 +3500,11 @@ def sales_pdf(sale_id: int):
         bill = conn.execute("SELECT * FROM sales WHERE id=?", (sale_id,)).fetchone()
         if not bill:
             abort(404)
-        items = conn.execute("SELECT * FROM sale_items WHERE sale_id=? ORDER BY id", (sale_id,)).fetchall()
+        items = conn.execute(
+            "SELECT si.*, COALESCE(p.unit, 'pcs') AS unit FROM sale_items si "
+            "LEFT JOIN parts p ON p.id=si.part_id WHERE si.sale_id=? ORDER BY si.id",
+            (sale_id,),
+        ).fetchall()
         rev_count = get_revision_count(conn, "sales", sale_id)
     pdf_path = ensure_invoice_pdf("sales", bill, items, revision_count=rev_count)
     return send_file(pdf_path, as_attachment=True, download_name=invoice_pdf_filename(bill["invoice_no"], rev_count), mimetype="application/pdf")
@@ -3573,6 +3615,11 @@ def service_new():
                     if jc_row["linked_service_id"]:
                         raise ValueError(f"Job Card #{jc_row['job_card_number']} already has a linked service invoice.")
                 customer_id = find_or_create_customer(customer_name, customer_phone, customer_address, conn, whatsapp_consent=whatsapp_consent if "whatsapp_consent" in request.form else None, gstin=tax_params["customer_gstin"])
+                if not tax_params["customer_gstin"] and customer_id:
+                    cust_gst_row = conn.execute("SELECT gstin FROM customers WHERE id=?", (customer_id,)).fetchone()
+                    if cust_gst_row and (cust_gst_row["gstin"] or "").strip():
+                        tax_params["customer_gstin"] = cust_gst_row["gstin"].strip().upper()
+                        tax_params["supply_type"] = "B2B"
                 cur = conn.execute(
                     "INSERT INTO services(invoice_no,job_card_no,service_date,customer_id,customer_name,customer_phone,"
                     "vehicle_no,vehicle_model,last_km,parts_cost,service_cost,discount,advance,total,payment_mode,notes,"
@@ -4043,7 +4090,7 @@ def service_pdf(service_id: int):
         if not bill:
             abort(404)
         items = conn.execute(
-            "SELECT si.*, COALESCE(p.part_no, '') AS part_no FROM service_items si "
+            "SELECT si.*, COALESCE(p.part_no, '') AS part_no, COALESCE(p.unit, 'pcs') AS unit FROM service_items si "
             "LEFT JOIN parts p ON p.id=si.part_id WHERE si.service_id=? ORDER BY si.id",
             (service_id,),
         ).fetchall()
@@ -4055,6 +4102,139 @@ def service_pdf(service_id: int):
 @app.get("/sales/<int:sale_id>/qr")
 def sales_upi_qr(sale_id: int):
     return _serve_invoice_qr("sales", sale_id)
+
+
+@app.get("/api/customers/lookup")
+def api_customer_lookup():
+    phone = re.sub(r"\D", "", request.args.get("phone", "") or "")
+    if len(phone) > 10 and phone.startswith("91"):
+        phone = phone[2:]
+    if len(phone) != 10:
+        return jsonify({"found": False})
+    with db_conn() as conn:
+        row = conn.execute(
+            "SELECT id, name, phone, address, gstin FROM customers WHERE phone=? ORDER BY id DESC LIMIT 1",
+            (phone,),
+        ).fetchone()
+    if not row:
+        return jsonify({"found": False})
+    return jsonify({
+        "found": True,
+        "id": row["id"],
+        "name": row["name"] or "",
+        "phone": row["phone"] or "",
+        "address": row["address"] or "",
+        "gstin": row["gstin"] or "",
+    })
+
+
+@app.post("/dev/test-non-gst-preview/<kind>")
+def dev_test_non_gst_preview(kind: str):
+    """Development-only Non-GST preview using a separate test SQLite DB. Never modifies production records."""
+    if not is_dev_preview_enabled():
+        abort(403)
+    norm_kind = "service" if kind == "service" else "sales"
+    test_db_path = PDF_DIR.parent / "dev_test_preview.db"
+    test_pdf_dir = PDF_DIR.parent / "dev_test_previews"
+    test_db_path.parent.mkdir(parents=True, exist_ok=True)
+    test_pdf_dir.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(test_db_path) as tconn:
+        tconn.execute(
+            "CREATE TABLE IF NOT EXISTS test_preview_seq (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, preview_no TEXT NOT NULL, created_at TEXT NOT NULL)"
+        )
+        cnt = tconn.execute("SELECT COUNT(*) FROM test_preview_seq").fetchone()[0] + 1
+        preview_no = f"TEST-PREV-{cnt:04d}"
+        tconn.execute(
+            "INSERT INTO test_preview_seq(kind, preview_no, created_at) VALUES(?,?,?)",
+            (norm_kind, preview_no, now_text()),
+        )
+        tconn.commit()
+
+    items: list[dict[str, Any]] = []
+    parts_cost = 0.0
+    service_cost = 0.0
+    if norm_kind == "service":
+        p_ids = request.form.getlist("part_part_id")
+        p_qtys = request.form.getlist("part_qty")
+        p_rates = request.form.getlist("part_rate")
+        for i in range(max(len(p_ids), len(p_qtys), len(p_rates))):
+            pid = p_ids[i] if i < len(p_ids) else ""
+            if not str(pid).strip():
+                continue
+            q = max(float(p_qtys[i] or 1), 1.0) if i < len(p_qtys) else 1.0
+            r = max(float(p_rates[i] or 0), 0.0) if i < len(p_rates) else 0.0
+            amt = round(q * r, 2)
+            parts_cost += amt
+            items.append({"item_type": "part", "item_name": f"Test Part #{pid}", "qty": q, "rate": r, "amount": amt})
+        l_names = request.form.getlist("labour_name")
+        l_amts = request.form.getlist("labour_amount")
+        for i in range(max(len(l_names), len(l_amts))):
+            nm = (l_names[i] if i < len(l_names) else "").strip()
+            if not nm:
+                continue
+            amt = max(float(l_amts[i] or 0), 0.0) if i < len(l_amts) else 0.0
+            service_cost += amt
+            items.append({"item_type": "labour", "item_name": nm, "qty": 1, "rate": amt, "amount": amt})
+        if not items:
+            items = [{"item_type": "labour", "item_name": "Sample Periodic Service", "qty": 1, "rate": 500.0, "amount": 500.0}]
+            service_cost = 500.0
+        subtotal = round(parts_cost + service_cost, 2)
+    else:
+        p_ids = request.form.getlist("part_id")
+        p_qtys = request.form.getlist("qty")
+        p_rates = request.form.getlist("rate")
+        for i in range(max(len(p_ids), len(p_qtys), len(p_rates))):
+            pid = p_ids[i] if i < len(p_ids) else ""
+            if not str(pid).strip():
+                continue
+            q = max(float(p_qtys[i] or 1), 1.0) if i < len(p_qtys) else 1.0
+            r = max(float(p_rates[i] or 0), 0.0) if i < len(p_rates) else 0.0
+            amt = round(q * r, 2)
+            parts_cost += amt
+            items.append({"part_no_snapshot": f"TEST-{pid}", "part_name_snapshot": f"Test Part #{pid}", "qty": q, "rate": r, "amount": amt})
+        if not items:
+            items = [{"part_no_snapshot": "TEST-001", "part_name_snapshot": "Sample Spare Part", "qty": 1, "rate": 350.0, "amount": 350.0}]
+            parts_cost = 350.0
+        subtotal = round(parts_cost, 2)
+
+    disc_raw = float(request.form.get("discount_value") or request.form.get("discount") or 0)
+    disc_mode = (request.form.get("discount_mode") or "amount").strip().lower()
+    discount = round(subtotal * disc_raw / 100.0, 2) if disc_mode == "percent" else min(max(disc_raw, 0.0), subtotal)
+    advance = max(float(request.form.get("advance") or 0), 0.0)
+    total = max(round(subtotal - discount, 2), 0.0)
+    bill_payload = {
+        "invoice_no": preview_no,
+        "sale_date": request.form.get("sale_date") or date.today().isoformat(),
+        "service_date": request.form.get("service_date") or date.today().isoformat(),
+        "job_card_no": request.form.get("job_card_no") or "TEST-JC",
+        "customer_name": request.form.get("customer_name") or "Test Preview Customer",
+        "customer_phone": request.form.get("customer_phone") or "9000000000",
+        "customer_address": request.form.get("customer_address") or "",
+        "vehicle_no": request.form.get("vehicle_no") or "KA00TEST01",
+        "vehicle_model": request.form.get("vehicle_model") or "Test Motorcycle",
+        "last_km": request.form.get("last_km") or "1000",
+        "payment_mode": request.form.get("payment_mode") or "Cash",
+        "subtotal": subtotal,
+        "parts_cost": round(parts_cost, 2),
+        "service_cost": round(service_cost, 2),
+        "discount": discount,
+        "discount_mode": disc_mode,
+        "discount_value": disc_raw,
+        "advance": advance,
+        "total": total,
+        "is_gst_bill": 0,
+        "notes": "Development-only Non-GST preview. Not valid for tax or accounting.",
+    }
+    pdf_path = generate_invoice_pdf(
+        norm_kind,
+        bill_payload,
+        items,
+        get_shop_dict(),
+        test_pdf_dir,
+        revision_count=0,
+        is_test_preview=True,
+    )
+    return send_file(pdf_path, as_attachment=False, download_name=pdf_path.name, mimetype="application/pdf")
 
 
 @app.get("/services/<int:service_id>/qr")
@@ -4106,7 +4286,18 @@ def _handle_whatsapp_prepare_manual(kind: str, bill_id: int):
         bill = conn.execute(f"SELECT * FROM {table} WHERE id=?", (bill_id,)).fetchone()
         if not bill:
             return jsonify({"ok": False, "error": "Invoice not found."}), 404
-        items = conn.execute(f"SELECT * FROM {items_table} WHERE {fk_col}=? ORDER BY id", (bill_id,)).fetchall()
+        if kind == "service":
+            items = conn.execute(
+                "SELECT si.*, COALESCE(p.part_no, '') AS part_no, COALESCE(p.unit, 'pcs') AS unit FROM service_items si "
+                "LEFT JOIN parts p ON p.id=si.part_id WHERE si.service_id=? ORDER BY si.id",
+                (bill_id,),
+            ).fetchall()
+        else:
+            items = conn.execute(
+                "SELECT si.*, COALESCE(p.unit, 'pcs') AS unit FROM sale_items si "
+                "LEFT JOIN parts p ON p.id=si.part_id WHERE si.sale_id=? ORDER BY si.id",
+                (bill_id,),
+            ).fetchall()
         rev_count = get_revision_count(conn, kind, bill_id)
 
     shop = get_shop_dict()

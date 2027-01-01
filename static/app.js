@@ -584,6 +584,31 @@
     if (row && !row.querySelector(".field-invalid")) row.classList.remove("row-invalid");
   }
 
+  // Auto-populate customer name, address, and GSTIN when an existing customer's mobile is entered
+  document.querySelectorAll('form[data-line-form] input[name="customer_phone"]').forEach((phoneInput) => {
+    const lookupCustomer = async () => {
+      const digits = (phoneInput.value || "").replace(/\D/g, "").replace(/^91(?=\d{10}$)/, "");
+      if (digits.length !== 10) return;
+      try {
+        const res = await fetch(`/api/customers/lookup?phone=${encodeURIComponent(digits)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data || !data.found) return;
+        const form = phoneInput.closest("form");
+        if (!form) return;
+        const nameEl = form.querySelector('input[name="customer_name"]');
+        const addrEl = form.querySelector('input[name="customer_address"], textarea[name="customer_address"]');
+        const gstinEl = form.querySelector('input[name="customer_gstin"]');
+        if (nameEl && !nameEl.value.trim() && data.name) nameEl.value = data.name;
+        if (addrEl && !addrEl.value.trim() && data.address) addrEl.value = data.address;
+        if (gstinEl && !gstinEl.value.trim() && data.gstin) gstinEl.value = data.gstin;
+      } catch (_err) {
+        // Ignore network errors during optional autofill
+      }
+    };
+    phoneInput.addEventListener("blur", lookupCustomer);
+  });
+
   // Trigger recalculation on restored forms so totals match preserved line items
   if (typeof recalcForm === "function") {
     document.querySelectorAll("form[data-line-form]").forEach((f) => recalcForm(f));

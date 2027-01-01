@@ -238,7 +238,7 @@ class ConsolidationJobCardGstPdfTests(unittest.TestCase):
         self.assertEqual(sv_pdf.status_code, 200)
         sv_reader = PdfReader(io.BytesIO(sv_pdf.data))
         sv_text = "\n".join(pg.extract_text() for pg in sv_reader.pages)
-        self.assertIn("GST TAX INVOICE", sv_text)
+        self.assertIn("TAX INVOICE", sv_text)
         self.assertIn("29ABCDE1234F1Z5", sv_text)
         self.assertIn("CGST", sv_text)
         self.assertIn("SGST", sv_text)
