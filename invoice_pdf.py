@@ -33,7 +33,7 @@ def _branding_asset(filename: str) -> Path | None:
 
 
 class _BrandedInvoicePDF(FPDF):
-    """FPDF subclass that renders the subtle faded watermark (and optional test watermark) behind every page."""
+    """FPDF subclass that renders the subtle faded watermark behind every page."""
 
     def __init__(self, watermark_path: Path | None = None, test_watermark_text: str = "", *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -50,17 +50,6 @@ class _BrandedInvoicePDF(FPDF):
             x = (page_w - wm_w) / 2.0
             y = (page_h - wm_h) / 2.0
             self.image(str(self._watermark_path), x=x, y=y, w=wm_w, h=wm_h)
-        if self._test_watermark_text:
-            with self.local_context():
-                self.set_font("Helvetica", "B", 34)
-                self.set_text_color(220, 60, 60)
-                try:
-                    self.set_alpha(0.18)
-                except Exception:
-                    pass
-                with self.rotation(angle=38, x=self.w / 2.0, y=self.h / 2.0):
-                    self.set_xy(10, (self.h / 2.0) - 8)
-                    self.cell(self.w - 20, 16, _ascii_safe(self._test_watermark_text), align="C")
 
 
 def _ascii_safe(text: Any) -> str:
@@ -216,8 +205,17 @@ def generate_invoice_pdf(
     out_path = pdf_dir / (f"test_preview_{safe_no}.pdf" if is_test_preview else f"{kind}_{safe_no}.pdf")
 
     doc_type = str(_bget(bill, "document_type", "") or "").strip()
-    is_test_doc = bool(is_test_preview or doc_type == "Non-GST Test Invoice" or invoice_no.startswith("TEST-"))
-    out_path = pdf_dir / (f"test_preview_{safe_no}.pdf" if is_test_preview and not invoice_no.startswith("TEST-") else f"{kind}_{safe_no}.pdf")
+    is_test_doc = bool(
+        is_test_preview
+        or doc_type == "Non-GST Test Invoice"
+        or invoice_no.startswith("PREVIEW-")
+        or invoice_no.startswith("TEST-")
+    )
+    out_path = pdf_dir / (
+        f"preview_{safe_no}.pdf"
+        if is_test_preview and not (invoice_no.startswith("PREVIEW-") or invoice_no.startswith("TEST-"))
+        else f"{kind}_{safe_no}.pdf"
+    )
 
     is_gst_bill = False if is_test_doc else bool(int(_bget(bill, "is_gst_bill", 0) or 0))
     seller_gstin = str(_bget(bill, "seller_gstin", "") or shop.get("gstin", "") or shop.get("shop_gstin", "") or "").strip()
@@ -228,7 +226,7 @@ def generate_invoice_pdf(
     shop_state = str(shop.get("shop_state", "") or "").strip()
 
     if is_test_doc:
-        header_title = "NON-GST TEST INVOICE"
+        header_title = "NON-GST DRAFT PREVIEW"
         sub_title = "NOT VALID FOR TAX OR ACCOUNTING"
     elif is_gst_bill:
         header_title = "TAX INVOICE"
@@ -249,7 +247,6 @@ def generate_invoice_pdf(
 
     pdf = _BrandedInvoicePDF(
         watermark_path=watermark_path,
-        test_watermark_text="TEST - NOT A TAX INVOICE" if is_test_doc else "",
         orientation="P",
         unit="mm",
         format="A4",
@@ -265,13 +262,13 @@ def generate_invoice_pdf(
     border = (218, 226, 238)
 
     if is_test_doc:
-        pdf.set_fill_color(254, 242, 242)
-        pdf.set_draw_color(220, 38, 38)
-        pdf.set_text_color(185, 28, 28)
+        pdf.set_fill_color(254, 243, 199)
+        pdf.set_draw_color(217, 119, 6)
+        pdf.set_text_color(146, 64, 14)
         pdf.set_font("Helvetica", "B", 8.5)
         pdf.set_xy(left_m, 7.5)
-        pdf.cell(content_w, 5.5, "DEVELOPMENT TEST DOCUMENT - NOT VALID FOR TAX OR ACCOUNTING", border=1, align="C", fill=True)
-        y_top = 15.0
+        pdf.cell(content_w, 5.8, "DRAFT PREVIEW - NOT VALID FOR TAX OR ACCOUNTING", border=1, align="C", fill=True)
+        y_top = 15.5
     else:
         y_top = 11.0
 
@@ -787,7 +784,9 @@ def generate_invoice_pdf(
     pdf.cell(content_w, 4.5, _ascii_safe(f"Thank you for choosing {shop.get('shop_name', 'SWARNA GOWRI AUTO WORLD')}"), align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.set_font("Helvetica", "", 7.4)
     if is_test_doc:
-        pdf.cell(content_w, 4.0, "Development test document. Not valid for tax, accounting or statutory reporting.", align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.set_font("Helvetica", "B", 7.8)
+        pdf.set_text_color(146, 64, 14)
+        pdf.cell(content_w, 4.5, "DRAFT PREVIEW - NOT VALID FOR TAX OR ACCOUNTING", align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     else:
         version_tag = f" | Revision #{revision_count}" if revision_count > 0 else " | Original"
         pdf.cell(content_w, 4.0, f"Computer-generated invoice{version_tag} | Keep this bill for your records", align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)

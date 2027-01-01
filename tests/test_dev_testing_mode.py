@@ -108,7 +108,7 @@ class DevelopmentTestingModeTests(unittest.TestCase):
             self.assertEqual(r_test.status_code, 302)
             with garage_app.db_conn() as conn:
                 tsale = conn.execute("SELECT * FROM sales ORDER BY id DESC LIMIT 1").fetchone()
-            self.assertTrue(tsale["invoice_no"].startswith("TEST-SAL-"))
+            self.assertTrue(tsale["invoice_no"].startswith("PREVIEW-SAL-"))
             self.assertEqual(tsale["is_gst_bill"], 0)
             self.assertEqual(tsale["document_type"], "Non-GST Test Invoice")
             self.assertAlmostEqual(float(tsale["tax_total"]), 0.0, places=2)
@@ -119,9 +119,9 @@ class DevelopmentTestingModeTests(unittest.TestCase):
         tpdf = self.root / "test_invoices" / f"sales_{tsale['invoice_no']}.pdf"
         self.assertTrue(tpdf.is_file())
         txt = self._pdf_text(tpdf)
-        self.assertIn("NON-GST TEST INVOICE", txt)
-        self.assertIn("TEST - NOT A TAX INVOICE", txt)
-        self.assertIn("Development test document. Not valid for tax, accounting or statutory reporting.", txt)
+        self.assertIn("NON-GST DRAFT PREVIEW", txt)
+        self.assertIn("DRAFT PREVIEW - NOT VALID FOR TAX OR ACCOUNTING", txt)
+        self.assertNotIn("TEST - NOT A TAX INVOICE", txt)
         self.assertIn("Authorised Signatory", txt)
         self.assertNotIn("GST Rate Summary", txt)
 
@@ -200,7 +200,7 @@ class DevelopmentTestingModeTests(unittest.TestCase):
         self.assertEqual(r_srv.status_code, 302)
         with garage_app.db_conn() as conn:
             srv = conn.execute("SELECT * FROM services ORDER BY id DESC LIMIT 1").fetchone()
-        self.assertTrue(srv["invoice_no"].startswith("TEST-SVC-"))
+        self.assertTrue(srv["invoice_no"].startswith("PREVIEW-SVC-"))
         self.assertEqual(srv["is_gst_bill"], 0)
         self.assertAlmostEqual(float(srv["total"]), 900.0, places=2)
 
@@ -268,7 +268,7 @@ class DevelopmentTestingModeTests(unittest.TestCase):
         self.assertEqual(r_tyre.status_code, 302)
         with garage_app.db_conn() as conn:
             tsale = conn.execute("SELECT * FROM sales ORDER BY id DESC LIMIT 1").fetchone()
-        self.assertTrue(tsale["invoice_no"].startswith("TEST-SAL-"))
+        self.assertTrue(tsale["invoice_no"].startswith("PREVIEW-SAL-"))
         self.assertAlmostEqual(float(tsale["total"]), 1100.0, places=2)
 
         # Edit Tyre Sale to configured tyre + GST Tax Invoice

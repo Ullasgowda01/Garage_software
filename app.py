@@ -1444,7 +1444,7 @@ def ensure_invoice_pdf(kind: str, bill: Any, items: Any, revision_count: int = 0
         qr_image_path = None
     doc_type_val = str(bill["document_type"] or "") if "document_type" in bill.keys() else ""
     inv_no_val = str(bill["invoice_no"] or "")
-    is_test_doc = doc_type_val == "Non-GST Test Invoice" or inv_no_val.startswith("TEST-")
+    is_test_doc = doc_type_val == "Non-GST Test Invoice" or inv_no_val.startswith("PREVIEW-") or inv_no_val.startswith("TEST-")
     target_dir = (PDF_DIR.parent / "test_invoices") if is_test_doc else PDF_DIR
     return generate_invoice_pdf(
         kind, bill, items, get_shop_dict(), target_dir,
@@ -1675,7 +1675,7 @@ def attempt_whatsapp_delivery(
         bill = conn.execute(f"SELECT * FROM {table} WHERE id=?", (bill_id,)).fetchone()
         if not bill:
             return {"ok": False, "status": "Failed", "error": "Invoice not found."}
-        if (bill["document_type"] or "") == "Non-GST Test Invoice" or str(bill["invoice_no"] or "").startswith("TEST-"):
+        if (bill["document_type"] or "") == "Non-GST Test Invoice" or str(bill["invoice_no"] or "").startswith(("PREVIEW-", "TEST-")):
             return {"ok": False, "status": "Blocked", "error": "Development test invoices cannot be sent through production WhatsApp automation."}
         if kind == "service":
             items = conn.execute(
@@ -3139,7 +3139,7 @@ def _sale_new_impl(channel: str = "general"):
                 raise ValueError("Selling rate must be greater than ₹0.")
             tax_params = _extract_discount_and_gst_params(request.form, default_is_gst=False)
             invoice_no = next_number(
-                "TEST-SAL" if (is_dev_testing_mode() and tax_params["document_type"] == "Non-GST Test Invoice") else "SAL",
+                "PREVIEW-SAL" if (is_dev_testing_mode() and tax_params["document_type"] == "Non-GST Test Invoice") else "SAL",
                 "sales",
                 "invoice_no",
             )
@@ -3580,7 +3580,7 @@ def service_new():
             payment_mode = validate_payment_mode(request.form.get("payment_mode", "Cash"))
             tax_params = _extract_discount_and_gst_params(request.form, default_is_gst=False)
             invoice_no = next_number(
-                "TEST-SVC" if (is_dev_testing_mode() and tax_params["document_type"] == "Non-GST Test Invoice") else "INV",
+                "PREVIEW-SVC" if (is_dev_testing_mode() and tax_params["document_type"] == "Non-GST Test Invoice") else "INV",
                 "services",
                 "invoice_no",
             )
@@ -4179,7 +4179,7 @@ def dev_test_non_gst_preview(kind: str):
             "CREATE TABLE IF NOT EXISTS test_preview_seq (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, preview_no TEXT NOT NULL, created_at TEXT NOT NULL)"
         )
         cnt = tconn.execute("SELECT COUNT(*) FROM test_preview_seq").fetchone()[0] + 1
-        preview_no = f"TEST-PREV-{cnt:04d}"
+        preview_no = f"PREVIEW-DRF-{cnt:04d}"
         tconn.execute(
             "INSERT INTO test_preview_seq(kind, preview_no, created_at) VALUES(?,?,?)",
             (norm_kind, preview_no, now_text()),

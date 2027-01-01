@@ -46,8 +46,8 @@
         </div>
       </div>
       <div class="invoice-title">
-        <span>{{ 'NON-GST TEST INVOICE' if bill.document_type == 'Non-GST Test Invoice' else ('TAX INVOICE' if bill.is_gst_bill else ('BILL OF SUPPLY' if bill.document_type == 'Bill of Supply' else ('SERVICE INVOICE' if kind=='service' else 'SALES INVOICE'))) }}</span>
-        <small>{{ 'NOT VALID FOR TAX OR ACCOUNTING' if bill.document_type == 'Non-GST Test Invoice' else (('GST Service Invoice' if kind=='service' else 'GST Sales Invoice') if bill.is_gst_bill else shop.business_type) }}</small>
+        <span>{{ 'NON-GST DRAFT PREVIEW' if bill.document_type == 'Non-GST Test Invoice' else ('TAX INVOICE' if bill.is_gst_bill else ('BILL OF SUPPLY' if bill.document_type == 'Bill of Supply' else ('SERVICE INVOICE' if kind=='service' else 'SALES INVOICE'))) }}</span>
+        <small>{{ 'DRAFT PREVIEW — NOT VALID FOR TAX OR ACCOUNTING' if bill.document_type == 'Non-GST Test Invoice' else (('GST Service Invoice' if kind=='service' else 'GST Sales Invoice') if bill.is_gst_bill else shop.business_type) }}</small>
         {% if rev_count > 0 %}
         <small class="invoice-rev-tag">Current Version: Rev #{{ rev_count }}</small>
         {% endif %}
