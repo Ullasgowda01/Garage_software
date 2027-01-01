@@ -6406,5 +6406,8 @@ init_db()
 
 if __name__ == "__main__":
     print("SWARNA GOWRI AUTO WORLD Garage Management System")
+    if is_dev_testing_mode():
+        print("DEVELOPMENT TESTING MODE: ENABLED")
+        print(f"Active Database: {DB_PATH}")
     print("Open http://127.0.0.1:5000 in your browser. Keep this terminal window open while using the app.")
     app.run(host="127.0.0.1", port=int(os.environ.get("PORT", "5000")), debug=False)

@@ -17,15 +17,20 @@ __pycache__/
 *.sqlite
 *.sqlite3
 *.sgbackup
-instance/*
-!instance/.gitkeep
+instance/
+instance_dev_test/*
+!instance/
+instance_dev_test/.gitkeep
 backups/*
 !backups/.gitkeep
 
 # Generated customer invoices, exports & logs
-instance/invoices/
-instance/exports/
-instance/logs/
+instance/
+instance_dev_test/invoices/
+instance/
+instance_dev_test/exports/
+instance/
+instance_dev_test/logs/
 logs/
 *.log
 
