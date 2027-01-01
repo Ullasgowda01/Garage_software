@@ -193,7 +193,7 @@ class GstPdfAndWhatsAppTests(unittest.TestCase):
             },
         )
         self.assertEqual(prev_resp.status_code, 200)
-        prev_pdf = self.root / "dev_test_previews" / "test_preview_TEST-PREV-0001.pdf"
+        prev_pdf = self.root / "dev_test_previews" / "sales_TEST-PREV-0001.pdf"
         self.assertTrue(prev_pdf.is_file())
         ptxt = self._pdf_text(prev_pdf)
         self.assertIn("TEST - NOT A TAX INVOICE", ptxt)

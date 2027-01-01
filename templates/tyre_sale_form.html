@@ -31,6 +31,27 @@
   </div>
 
   <div class="panel form-panel">
+    <h2>Document Type &amp; Tax Selection</h2>
+    <div class="form-grid two compact-fields">
+      {% set default_doc_type = bill.document_type if bill and bill.document_type else ('GST Tax Invoice' if gst_registered and gst_registration_type == 'Regular' else ('Bill of Supply' if gst_registered and gst_registration_type == 'Composition' else ('Non-GST Test Invoice' if dev_testing_mode else 'Non-GST Invoice'))) %}
+      <label>Document type<select name="document_type" data-doc-type-select>
+        {% if dev_testing_mode %}
+        <option value="GST Tax Invoice" {% if default_doc_type == 'GST Tax Invoice' %}selected{% endif %}>GST Tax Invoice</option>
+        <option value="Non-GST Test Invoice" {% if default_doc_type in ('Non-GST Test Invoice', 'Non-GST Invoice') %}selected{% endif %}>Non-GST Test Invoice</option>
+        {% if default_doc_type == 'Bill of Supply' %}
+        <option value="Bill of Supply" selected>Bill of Supply</option>
+        {% endif %}
+        {% else %}
+        <option value="Non-GST Invoice" {% if default_doc_type == 'Non-GST Invoice' %}selected{% endif %}>Non-GST Invoice</option>
+        <option value="Bill of Supply" {% if default_doc_type == 'Bill of Supply' %}selected{% endif %}>Bill of Supply</option>
+        <option value="GST Tax Invoice" {% if default_doc_type == 'GST Tax Invoice' %}selected{% endif %}>GST Tax Invoice</option>
+        {% endif %}
+      </select>{% if shop_gstin %}<small class="field-help">Supplier GSTIN: <b>{{ shop_gstin }}</b> (auto-applied)</small>{% endif %}</label>
+      <label>Customer GSTIN (optional)<input name="customer_gstin" maxlength="15" pattern="[0-9A-Za-z]{15}" value="{{ bill.customer_gstin if bill else '' }}" placeholder="e.g. 29ABCDE1234F1Z5"></label>
+    </div>
+  </div>
+
+  <div class="panel form-panel">
     <div class="panel-heading">
       <div><h2>Tyres sold</h2><p>Filter tyres by brand, model, size or code, then select from the dropdown.</p></div>
       <div class="panel-actions">
@@ -67,13 +88,6 @@
       </table>
     </div>
     <div class="form-grid three compact-fields">
-      {% set default_doc_type = bill.document_type if bill and bill.document_type else ('GST Tax Invoice' if gst_registered and gst_registration_type == 'Regular' else ('Bill of Supply' if gst_registered and gst_registration_type == 'Composition' else 'Non-GST Invoice')) %}
-      <label>Document type<select name="document_type" data-doc-type-select>
-        <option value="Non-GST Invoice" {% if default_doc_type == 'Non-GST Invoice' %}selected{% endif %}>Non-GST Invoice</option>
-        <option value="Bill of Supply" {% if default_doc_type == 'Bill of Supply' %}selected{% endif %}>Bill of Supply</option>
-        <option value="GST Tax Invoice" {% if default_doc_type == 'GST Tax Invoice' %}selected{% endif %}>GST Tax Invoice</option>
-      </select>{% if shop_gstin %}<small class="field-help">Supplier GSTIN: <b>{{ shop_gstin }}</b> (auto-applied)</small>{% endif %}</label>
-      <label>Customer GSTIN (optional)<input name="customer_gstin" maxlength="15" pattern="[0-9A-Za-z]{15}" value="{{ bill.customer_gstin if bill else '' }}" placeholder="e.g. 29ABCDE1234F1Z5"></label>
       <label>Discount mode<select name="discount_mode" data-discount-mode>
         <option value="amount" {% if not bill or (bill.discount_mode or 'amount') == 'amount' %}selected{% endif %}>Fixed Amount (₹)</option>
         <option value="percent" {% if bill and bill.discount_mode == 'percent' %}selected{% endif %}>Percentage (%)</option>

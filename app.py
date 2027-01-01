@@ -712,7 +712,19 @@ def validate_indian_state(value: Any, label: str = "State", required: bool = Fal
     raise ValueError(f"Select a valid Indian state or union territory for {label.lower()}.")
 
 
-ALLOWED_DOCUMENT_TYPES = ("GST Tax Invoice", "Bill of Supply", "Non-GST Invoice")
+ALLOWED_DOCUMENT_TYPES = ("GST Tax Invoice", "Bill of Supply", "Non-GST Invoice", "Non-GST Test Invoice")
+
+
+def is_dev_testing_mode() -> bool:
+    """
+    Fail-closed central Development Testing Mode helper.
+    Enabled ONLY in explicit Mac development/testing environments, never in frozen production builds
+    or via ordinary production environment variables.
+    """
+    import sys as _sys
+    if getattr(_sys, "frozen", False):
+        return False
+    return bool(app.testing or app.debug or os.environ.get("FLASK_ENV") == "development")
 
 
 def validate_document_type_eligibility(
@@ -721,12 +733,14 @@ def validate_document_type_eligibility(
 ) -> tuple[str, bool]:
     """
     Enforce GST document-type eligibility based on business registration & item classifications.
+    In Development Testing Mode, Non-GST Test Invoice is permitted regardless of item/business GST config.
     Returns (normalized_document_type, is_gst_bill).
     """
     reg_type = get_setting("gst_registration_type", "Regular").strip() or "Regular"
     gst_reg = get_setting("gst_registered", "0") == "1"
     shop_gstin = get_setting("gstin", "").strip()
     shop_state = get_setting("shop_state", "").strip()
+    dev_test = is_dev_testing_mode()
 
     has_taxable = any(str(ln.get("tax_classification") or "Taxable") == "Taxable" for ln in line_inputs)
     unconfigured_items = [
@@ -734,6 +748,25 @@ def validate_document_type_eligibility(
         if str(ln.get("tax_classification") or "") == "Not yet configured"
         or str(ln.get("tax_config_status") or "") == "GST configuration required"
     ]
+
+    if doc_type in ("Non-GST Test Invoice", "Non-GST Invoice"):
+        if doc_type == "Non-GST Test Invoice":
+            if dev_test:
+                return "Non-GST Test Invoice", False
+            raise FormValidationError(
+                "Non-GST Test Invoice is only available in Development Testing Mode.",
+                field="document_type",
+                section="Billing Details",
+            )
+        if gst_reg and reg_type == "Regular" and has_taxable:
+            if dev_test:
+                return "Non-GST Test Invoice", False
+            raise FormValidationError(
+                "A Regular GST-registered business cannot issue a Non-GST Invoice for taxable supplies. Select 'GST Tax Invoice'.",
+                field="document_type",
+                section="Billing Details",
+            )
+        return "Non-GST Invoice", False
 
     if doc_type == "GST Tax Invoice":
         if not gst_reg:
@@ -773,15 +806,10 @@ def validate_document_type_eligibility(
 
     if doc_type == "Bill of Supply":
         if reg_type == "Unregistered" or not gst_reg:
-            raise ValueError("An unregistered business should issue a Non-GST Invoice, not a GST Bill of Supply.")
+            raise FormValidationError("An unregistered business should issue a Non-GST Invoice, not a GST Bill of Supply.", field="document_type", section="Billing Details")
         if reg_type == "Regular" and has_taxable:
-            raise ValueError("A Regular GST-registered business cannot suppress GST on taxable supplies using a Bill of Supply. Select 'GST Tax Invoice'.")
+            raise FormValidationError("A Regular GST-registered business cannot suppress GST on taxable supplies using a Bill of Supply. Select 'GST Tax Invoice'.", field="document_type", section="Billing Details")
         return "Bill of Supply", False
-
-    if doc_type == "Non-GST Invoice":
-        if gst_reg and reg_type == "Regular" and has_taxable:
-            raise ValueError("A Regular GST-registered business cannot issue a Non-GST Invoice for taxable supplies. Select 'GST Tax Invoice'.")
-        return "Non-GST Invoice", False
 
     raise ValueError("Select a valid document type (GST Tax Invoice, Bill of Supply, or Non-GST Invoice).")
 
@@ -1320,21 +1348,14 @@ def extract_storage_location(data: Any) -> dict[str, str]:
 
 
 def is_dev_preview_enabled() -> bool:
-    """Allow Test Non-GST Preview only in development/testing mode, never in frozen production builds."""
-    import sys as _sys
-    if getattr(_sys, "frozen", False) and os.environ.get("SG_DEV_PREVIEW") != "1":
-        return False
-    return bool(
-        app.debug
-        or app.testing
-        or os.environ.get("FLASK_ENV") == "development"
-        or os.environ.get("SG_DEV_PREVIEW") == "1"
-    )
+    """Alias for central fail-closed Development Testing Mode."""
+    return is_dev_testing_mode()
 
 
 @app.context_processor
 def inject_shop_details():
     keys = ["shop_name", "owner_name", "shop_address", "shop_phone", "primary_phone", "business_type", "legal_business_name"]
+    dev_test = is_dev_testing_mode()
     return {
         "shop": {key: get_setting(key, "") for key in keys},
         "today": date.today().isoformat(),
@@ -1349,7 +1370,8 @@ def inject_shop_details():
         "gst_registered": get_setting("gst_registered", "0") == "1",
         "gst_registration_type": get_setting("gst_registration_type", "Regular"),
         "shop_gstin": get_setting("gstin", ""),
-        "dev_preview_enabled": is_dev_preview_enabled(),
+        "dev_preview_enabled": dev_test,
+        "dev_testing_mode": dev_test,
     }
 
 
@@ -1420,9 +1442,13 @@ def ensure_invoice_pdf(kind: str, bill: Any, items: Any, revision_count: int = 0
                 qr_image_path = candidate
     except Exception:
         qr_image_path = None
+    doc_type_val = str(bill["document_type"] or "") if "document_type" in bill.keys() else ""
+    inv_no_val = str(bill["invoice_no"] or "")
+    is_test_doc = doc_type_val == "Non-GST Test Invoice" or inv_no_val.startswith("TEST-")
+    target_dir = (PDF_DIR.parent / "test_invoices") if is_test_doc else PDF_DIR
     return generate_invoice_pdf(
-        kind, bill, items, get_shop_dict(), PDF_DIR,
-        revision_count=revision_count, qr_image_path=qr_image_path,
+        kind, bill, items, get_shop_dict(), target_dir,
+        revision_count=revision_count, qr_image_path=qr_image_path, is_test_preview=is_test_doc,
     )
 
 
@@ -1649,6 +1675,8 @@ def attempt_whatsapp_delivery(
         bill = conn.execute(f"SELECT * FROM {table} WHERE id=?", (bill_id,)).fetchone()
         if not bill:
             return {"ok": False, "status": "Failed", "error": "Invoice not found."}
+        if (bill["document_type"] or "") == "Non-GST Test Invoice" or str(bill["invoice_no"] or "").startswith("TEST-"):
+            return {"ok": False, "status": "Blocked", "error": "Development test invoices cannot be sent through production WhatsApp automation."}
         if kind == "service":
             items = conn.execute(
                 "SELECT si.*, COALESCE(p.part_no, '') AS part_no, COALESCE(p.unit, 'pcs') AS unit FROM service_items si "
@@ -3110,7 +3138,11 @@ def _sale_new_impl(channel: str = "general"):
             if any(r <= 0 for _, _, r in rows):
                 raise ValueError("Selling rate must be greater than ₹0.")
             tax_params = _extract_discount_and_gst_params(request.form, default_is_gst=False)
-            invoice_no = next_number("SAL", "sales", "invoice_no")
+            invoice_no = next_number(
+                "TEST-SAL" if (is_dev_testing_mode() and tax_params["document_type"] == "Non-GST Test Invoice") else "SAL",
+                "sales",
+                "invoice_no",
+            )
             whatsapp_consent = request.form.get("whatsapp_consent") == "1"
             with db_conn() as conn:
                 line_inputs = []
@@ -3547,7 +3579,11 @@ def service_new():
             service_date = validate_iso_date(request.form.get("service_date", ""), "Service date", default_today=True)
             payment_mode = validate_payment_mode(request.form.get("payment_mode", "Cash"))
             tax_params = _extract_discount_and_gst_params(request.form, default_is_gst=False)
-            invoice_no = next_number("INV", "services", "invoice_no")
+            invoice_no = next_number(
+                "TEST-SVC" if (is_dev_testing_mode() and tax_params["document_type"] == "Non-GST Test Invoice") else "INV",
+                "services",
+                "invoice_no",
+            )
             job_card_no = next_number("JOB", "services", "job_card_no")
             whatsapp_consent = request.form.get("whatsapp_consent") == "1"
             with db_conn() as conn:
