@@ -197,6 +197,7 @@ class GstPdfAndWhatsAppTests(unittest.TestCase):
             },
         )
         self.assertEqual(prev_resp.status_code, 200)
+        prev_resp.close()
         prev_pdf = self.root / "dev_test_previews" / "sales_PREVIEW-DRF-0001.pdf"
         self.assertTrue(prev_pdf.is_file())
         ptxt = self._pdf_text(prev_pdf)
