@@ -96,11 +96,6 @@
         <div class="topbar-right"><span class="today-chip">{{ today }}</span></div>
       </header>
       <section class="page-content">
-        {% if dev_testing_mode %}
-        <div class="flash info" style="margin-bottom:12px;border-left:4px solid #b91c1c;background:#fef2f2;color:#991b1b;font-weight:700" role="status">
-          DEVELOPMENT TESTING MODE — TEST DOCUMENTS ONLY — NOT VALID FOR TAX OR ACCOUNTING.
-        </div>
-        {% endif %}
         {% with messages = get_flashed_messages(with_categories=true) %}
         {% if messages %}<div class="flash-stack" role="status" aria-live="polite">{% for category, message in messages
           %}<div class="flash {{ category }}">{{ message }}<button type="button" aria-label="Dismiss"

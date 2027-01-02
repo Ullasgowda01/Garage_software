@@ -83,16 +83,12 @@
             {% set default_doc_type = bill.document_type if bill and bill.document_type else ('GST Tax Invoice' if gst_registered and gst_registration_type == 'Regular' else ('Bill of Supply' if gst_registered and gst_registration_type == 'Composition' else ('Non-GST Test Invoice' if dev_testing_mode else 'Non-GST Invoice'))) %}
             <label>Document type<select name="document_type" data-doc-type-select>
                 {% if dev_testing_mode %}
-                <option value="GST Tax Invoice" {% if default_doc_type == 'GST Tax Invoice' %}selected{% endif %}>GST Tax Invoice</option>
-                <option value="Non-GST Test Invoice" {% if default_doc_type in ('Non-GST Test Invoice', 'Non-GST Invoice') %}selected{% endif %}>Non-GST Test Invoice</option>
-                {% if default_doc_type == 'Bill of Supply' %}
-                <option value="Bill of Supply" selected>Bill of Supply</option>
+                <option value="GST Tax Invoice Test Preview" {% if default_doc_type == 'GST Tax Invoice Test Preview' %}selected{% endif %}>GST Tax Invoice Test Preview</option>
+                <option value="Non-GST Test Invoice" {% if default_doc_type == 'Non-GST Test Invoice' %}selected{% endif %}>Non-GST Test Invoice</option>
                 {% endif %}
-                {% else %}
                 <option value="Non-GST Invoice" {% if default_doc_type == 'Non-GST Invoice' %}selected{% endif %}>Non-GST Invoice</option>
                 <option value="Bill of Supply" {% if default_doc_type == 'Bill of Supply' %}selected{% endif %}>Bill of Supply</option>
                 <option value="GST Tax Invoice" {% if default_doc_type == 'GST Tax Invoice' %}selected{% endif %}>GST Tax Invoice</option>
-                {% endif %}
             </select>{% if shop_gstin %}<small class="field-help">Supplier GSTIN: <b>{{ shop_gstin }}</b> (auto-applied)</small>{% endif %}</label>
             <label>Customer GSTIN (optional)<input name="customer_gstin" maxlength="15" pattern="[0-9A-Za-z]{15}" value="{{ bill.customer_gstin if bill else '' }}" placeholder="e.g. 29ABCDE1234F1Z5"></label>
         </div>
@@ -125,9 +121,18 @@
                                 <option value="">Select a part (optional)</option>
                                 {% for p in parts %}
                                 {% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}
-                                <option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}" {% if p.id == item.part_id %}selected{% endif %}>[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>
+                                <option value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}" data-tax-class="{{ p.tax_classification or 'Taxable' }}" {% if p.id == item.part_id %}selected{% endif %}>[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>
                                 {% endfor %}
-                            </select></td>
+                            </select>
+                            <div class="line-tax-selector" {% if not item.line_tax_treatment %}hidden{% endif %} style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">
+                              <select name="line_tax_treatment" style="font-size:11px;padding:2px 6px">
+                                {% for opt in ['Taxable', 'Exempt', 'Nil-rated', 'Non-GST / Non-taxable'] %}
+                                <option value="{{ opt }}" {% if (item.line_tax_treatment or 'Taxable') == opt %}selected{% endif %}>{{ opt }}</option>
+                                {% endfor %}
+                              </select>
+                              <input name="line_tax_reason" maxlength="120" value="{{ item.line_tax_reason or '' }}" placeholder="Reason (required for non-GST)" style="font-size:11px;padding:2px 6px;flex:1;min-width:140px" {% if not item.line_tax_treatment or item.line_tax_treatment == 'Taxable' %}hidden{% endif %}>
+                            </div>
+                        </td>
                         <td class="available-cell">—</td>
                         <td><input name="part_qty" type="number" min="1" max="999999" step="1" value="{{ item.qty|int }}"
                                 inputmode="numeric" aria-label="Quantity used"></td>
@@ -142,9 +147,19 @@
                     <tr class="line-row">
                         <td><select name="part_part_id" class="part-select">
                                 <option value="">Select a part (optional)</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option
-                                    value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}">[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name
+                                    value="{{ p.id }}" data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}" data-tax-class="{{ p.tax_classification or 'Taxable' }}">[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name
                                     }} ({{ p.part_no }})</option>{% endfor %}
-                            </select></td>
+                            </select>
+                            <div class="line-tax-selector" hidden style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">
+                              <select name="line_tax_treatment" style="font-size:11px;padding:2px 6px">
+                                <option value="Taxable">Taxable</option>
+                                <option value="Exempt">Exempt</option>
+                                <option value="Nil-rated">Nil-rated</option>
+                                <option value="Non-GST / Non-taxable">Non-GST / Non-taxable</option>
+                              </select>
+                              <input name="line_tax_reason" maxlength="120" placeholder="Reason (required for non-GST)" style="font-size:11px;padding:2px 6px;flex:1;min-width:140px" hidden>
+                            </div>
+                        </td>
                         <td class="available-cell">—</td>
                         <td><input name="part_qty" type="number" min="1" max="999999" step="1" value="1"
                                 inputmode="numeric" aria-label="Quantity used"></td>
@@ -248,9 +263,6 @@
     {% include '_qr_selector.html' %}
     <div class="form-actions">
         <a class="btn btn-outline" href="{{ url_for('service_invoice', service_id=bill.id) if bill and bill.id else url_for('services_list') }}">Cancel</a>
-        {% if dev_preview_enabled %}
-        <button class="btn btn-outline btn-small" type="submit" formaction="{{ url_for('dev_test_non_gst_preview', kind='service') }}" formtarget="_blank" formnovalidate>Test Non-GST Preview — NOT VALID FOR TAX OR ACCOUNTING</button>
-        {% endif %}
         <button class="btn btn-primary" type="submit">{{ 'Save invoice changes' if bill and bill.id else 'Save service & deduct used parts' }}</button>
     </div>
 </form>
@@ -258,9 +270,19 @@
     <tr class="line-row">
         <td><select name="part_part_id" class="part-select">
                 <option value="">Select a part (optional)</option>{% for p in parts %}{% set avail = p.qty + (qty_by_part.get(p.id, 0) if qty_by_part else 0) %}<option value="{{ p.id }}"
-                    data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}">[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>{%
+                    data-stock="{{ avail }}" data-rate="{{ p.sale_price }}" data-gst="{{ p.gst_rate or 0 }}" data-tax-class="{{ p.tax_classification or 'Taxable' }}">[{{ 'Tyre' if p.item_kind == 'tyre' else 'Spare Part' }}] {{ p.name }} ({{ p.part_no }})</option>{%
                 endfor %}
-            </select></td>
+            </select>
+            <div class="line-tax-selector" hidden style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">
+              <select name="line_tax_treatment" style="font-size:11px;padding:2px 6px">
+                <option value="Taxable">Taxable</option>
+                <option value="Exempt">Exempt</option>
+                <option value="Nil-rated">Nil-rated</option>
+                <option value="Non-GST / Non-taxable">Non-GST / Non-taxable</option>
+              </select>
+              <input name="line_tax_reason" maxlength="120" placeholder="Reason (required for non-GST)" style="font-size:11px;padding:2px 6px;flex:1;min-width:140px" hidden>
+            </div>
+        </td>
         <td class="available-cell">—</td>
         <td><input name="part_qty" type="number" min="1" max="999999" step="1" value="1" inputmode="numeric"
                 aria-label="Quantity used"></td>

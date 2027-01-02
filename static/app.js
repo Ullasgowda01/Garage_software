@@ -13,6 +13,21 @@
       if (select.value && rateInput && !rateInput.dataset.edited) {
         rateInput.value = option.dataset.rate || "0";
       }
+      const taxBox = row.querySelector(".line-tax-selector");
+      if (taxBox) {
+        const isSelectable = select.value && option?.dataset.taxClass === "Taxable / Non-GST — Selectable at Billing";
+        taxBox.hidden = !isSelectable;
+        const treatSel = taxBox.querySelector('select[name="line_tax_treatment"]');
+        const reasonInp = taxBox.querySelector('input[name="line_tax_reason"]');
+        if (!isSelectable) {
+          if (treatSel) treatSel.value = "Taxable";
+          if (reasonInp) { reasonInp.value = ""; reasonInp.hidden = true; reasonInp.required = false; }
+        } else if (treatSel && reasonInp) {
+          const needReason = treatSel.value !== "Taxable";
+          reasonInp.hidden = !needReason;
+          reasonInp.required = needReason;
+        }
+      }
     }
     const qty = row.querySelector('input[name$="qty"]');
     const rate = row.querySelector('input[name$="rate"]');
@@ -29,7 +44,10 @@
       const sel = row.querySelector(".part-select");
       if (qty && rate) {
         const gross = Math.round(numeric(qty) * numeric(rate) * 100) / 100;
-        const gst = sel && sel.value ? (Number.parseFloat(sel.options[sel.selectedIndex]?.dataset.gst || "0") || 0) : 0;
+        let gst = sel && sel.value ? (Number.parseFloat(sel.options[sel.selectedIndex]?.dataset.gst || "0") || 0) : 0;
+        const taxBox = row.querySelector(".line-tax-selector");
+        const treatSel = taxBox && !taxBox.hidden ? taxBox.querySelector('select[name="line_tax_treatment"]') : null;
+        if (treatSel && treatSel.value !== "Taxable") gst = 0;
         subtotal += gross;
         lines.push({ gross, gst });
       }
@@ -54,7 +72,7 @@
     if (preview) preview.textContent = mode === "percent" ? `Discount (${discVal}%): ${money(discAmt)}` : `Discount: ${money(discAmt)}`;
 
     const gstSelect = form.querySelector("[data-gst-bill-toggle], [data-doc-type-select]");
-    const isGst = gstSelect ? (gstSelect.value === "1" || gstSelect.value === "GST Tax Invoice") : false;
+    const isGst = gstSelect ? (gstSelect.value === "1" || gstSelect.value === "GST Tax Invoice" || gstSelect.value === "GST Tax Invoice Test Preview") : false;
     const basisEl = form.querySelector("[data-price-basis]");
     const basis = basisEl ? basisEl.value : "exclusive";
     const labelEl = form.querySelector("[data-tax-summary-label]");
@@ -571,6 +589,14 @@
 
     document.addEventListener("input", clearFieldErrorOnEdit);
     document.addEventListener("change", clearFieldErrorOnEdit);
+    document.addEventListener("change", (ev) => {
+      const t = ev.target;
+      if (!(t instanceof HTMLSelectElement) || t.name !== "line_tax_treatment") return;
+      const row = t.closest(".line-row");
+      const form = t.closest("form[data-line-form]");
+      if (row) updateRow(row);
+      if (form) updateGrandTotal(form);
+    });
   }
 
   function clearFieldErrorOnEdit(event) {

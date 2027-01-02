@@ -624,17 +624,58 @@ def csv_safe(value: Any) -> Any:
     return value
 
 
+SELECTABLE_TAX_CLASSIFICATION = "Taxable / Non-GST — Selectable at Billing"
 ALLOWED_TAX_CLASSIFICATIONS = (
     "Taxable",
     "Nil-rated",
     "Exempt",
     "Non-GST / Non-taxable",
+    SELECTABLE_TAX_CLASSIFICATION,
     "Not yet configured",
 )
+SELECTABLE_BILLING_TREATMENTS = ("Taxable", "Exempt", "Nil-rated", "Non-GST / Non-taxable")
 ALLOWED_SELLING_PRICE_BASES = ("inherit", "exclusive", "inclusive")
 ALLOWED_GST_REG_TYPES = ("Regular", "Composition", "Unregistered")
 ALLOWED_TUBE_TYPES = ("Tubeless", "Tube", "Tube / Tubeless")
 ALLOWED_TYRE_POSITIONS = ("Front", "Rear", "Both")
+
+
+def _resolve_line_tax_treatment(
+    master_class: str,
+    form: Any,
+    row_idx: int,
+    *,
+    row_group: str = "part",
+    section: str = "Items",
+) -> tuple[str, str, str]:
+    """
+    Resolve effective tax classification for an invoice line.
+    Only items configured as SELECTABLE_TAX_CLASSIFICATION may choose treatment at billing.
+    Non-taxable selections require an authorised reason.
+    """
+    if str(master_class or "").strip() != SELECTABLE_TAX_CLASSIFICATION:
+        return (str(master_class or "Taxable").strip() or "Taxable"), "", ""
+    treatments = form.getlist("line_tax_treatment")
+    reasons = form.getlist("line_tax_reason")
+    chosen = str(treatments[row_idx] if row_idx < len(treatments) else "Taxable").strip() or "Taxable"
+    if chosen not in SELECTABLE_BILLING_TREATMENTS:
+        raise FormValidationError(
+            "Select a valid line tax treatment (Taxable, Exempt, Nil-rated, or Non-GST / Non-taxable).",
+            field="line_tax_treatment",
+            section=section,
+            row_index=row_idx,
+            row_group=row_group,
+        )
+    reason = str(reasons[row_idx] if row_idx < len(reasons) else "").strip()[:120]
+    if chosen != "Taxable" and not reason:
+        raise FormValidationError(
+            f"Enter a valid reason for selecting {chosen} treatment on this line.",
+            field="line_tax_reason",
+            section=section,
+            row_index=row_idx,
+            row_group=row_group,
+        )
+    return chosen, chosen, reason
 
 
 def validate_tax_classification(value: Any) -> str:
@@ -712,7 +753,13 @@ def validate_indian_state(value: Any, label: str = "State", required: bool = Fal
     raise ValueError(f"Select a valid Indian state or union territory for {label.lower()}.")
 
 
-ALLOWED_DOCUMENT_TYPES = ("GST Tax Invoice", "Bill of Supply", "Non-GST Invoice", "Non-GST Test Invoice")
+ALLOWED_DOCUMENT_TYPES = (
+    "GST Tax Invoice",
+    "GST Tax Invoice Test Preview",
+    "Bill of Supply",
+    "Non-GST Invoice",
+    "Non-GST Test Invoice",
+)
 
 
 def is_dev_testing_mode() -> bool:
@@ -768,6 +815,15 @@ def validate_document_type_eligibility(
             )
         return "Non-GST Invoice", False
 
+    if doc_type == "GST Tax Invoice Test Preview":
+        if dev_test:
+            return "GST Tax Invoice Test Preview", True
+        raise FormValidationError(
+            "GST Tax Invoice Test Preview is only available in Development Testing Mode.",
+            field="document_type",
+            section="Billing Details",
+        )
+
     if doc_type == "GST Tax Invoice":
         if not gst_reg:
             raise FormValidationError(
@@ -798,6 +854,34 @@ def validate_document_type_eligibility(
                     "row_group": "part",
                     "action_url": edit_url,
                     "action_label": "Edit Item GST Settings" if edit_url else "",
+                })
+            raise FormValidationError(errs[0]["message"], errors=errs)
+        zero_taxable_items = [
+            (idx, ln) for idx, ln in enumerate(line_inputs)
+            if str(ln.get("tax_classification") or "Taxable") == "Taxable"
+            and float(ln.get("gst_rate") or 0) <= 0
+        ]
+        if zero_taxable_items:
+            errs = []
+            for _idx, ln in zero_taxable_items:
+                part_row = ln.get("part")
+                item_name = (part_row["name"] if part_row else ln.get("item_name") or "Selected item")
+                item_id = ln.get("part_id")
+                is_tyre = bool(part_row and part_row["item_kind"] == "tyre")
+                edit_url = (
+                    (url_for("tyre_form", tyre_id=item_id) if is_tyre else url_for("part_form", part_id=item_id))
+                    if item_id
+                    else url_for("service_charges_master")
+                )
+                row_idx = ln.get("row_index")
+                errs.append({
+                    "field": ln.get("row_field") or "part_id",
+                    "message": f"GST rate is not configured for {item_name}. Open the item settings and configure its applicable GST rate before billing.",
+                    "section": "Items",
+                    "row_index": row_idx,
+                    "row_group": "part" if item_id else "labour",
+                    "action_url": edit_url,
+                    "action_label": "Edit Item GST Settings",
                 })
             raise FormValidationError(errs[0]["message"], errors=errs)
         if not has_taxable:
@@ -1009,6 +1093,10 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE {item_tbl} ADD COLUMN hsn_code TEXT NOT NULL DEFAULT ''")
             if "tax_classification" not in i_cols:
                 conn.execute(f"ALTER TABLE {item_tbl} ADD COLUMN tax_classification TEXT NOT NULL DEFAULT 'Taxable'")
+            if "line_tax_treatment" not in i_cols:
+                conn.execute(f"ALTER TABLE {item_tbl} ADD COLUMN line_tax_treatment TEXT NOT NULL DEFAULT ''")
+            if "line_tax_reason" not in i_cols:
+                conn.execute(f"ALTER TABLE {item_tbl} ADD COLUMN line_tax_reason TEXT NOT NULL DEFAULT ''")
         cust_cols = {row["name"] for row in conn.execute("PRAGMA table_info(customers)").fetchall()}
         if "whatsapp_consent" not in cust_cols:
             conn.execute("ALTER TABLE customers ADD COLUMN whatsapp_consent INTEGER NOT NULL DEFAULT 0")
@@ -1051,6 +1139,12 @@ def init_db() -> None:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN seller_gstin TEXT NOT NULL DEFAULT ''")
             if "customer_gstin" not in p_cols:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN customer_gstin TEXT NOT NULL DEFAULT ''")
+            if "is_preview" not in p_cols:
+                conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN is_preview INTEGER NOT NULL DEFAULT 0")
+            conn.execute(
+                f"UPDATE {pay_tbl} SET is_preview=1 WHERE is_preview=0 AND "
+                "(invoice_no LIKE 'TEST-%' OR invoice_no LIKE 'PREVIEW-%' OR document_type IN ('Non-GST Test Invoice', 'GST Tax Invoice Test Preview'))"
+            )
             if "customer_state" not in p_cols:
                 conn.execute(f"ALTER TABLE {pay_tbl} ADD COLUMN customer_state TEXT NOT NULL DEFAULT ''")
             if "delivery_address" not in p_cols:
@@ -1444,7 +1538,7 @@ def ensure_invoice_pdf(kind: str, bill: Any, items: Any, revision_count: int = 0
         qr_image_path = None
     doc_type_val = str(bill["document_type"] or "") if "document_type" in bill.keys() else ""
     inv_no_val = str(bill["invoice_no"] or "")
-    is_test_doc = doc_type_val == "Non-GST Test Invoice" or inv_no_val.startswith("PREVIEW-") or inv_no_val.startswith("TEST-")
+    is_test_doc = doc_type_val in ("Non-GST Test Invoice", "GST Tax Invoice Test Preview") or inv_no_val.startswith(("PREVIEW-", "TEST-"))
     target_dir = (PDF_DIR.parent / "test_invoices") if is_test_doc else PDF_DIR
     return generate_invoice_pdf(
         kind, bill, items, get_shop_dict(), target_dir,
@@ -1675,7 +1769,7 @@ def attempt_whatsapp_delivery(
         bill = conn.execute(f"SELECT * FROM {table} WHERE id=?", (bill_id,)).fetchone()
         if not bill:
             return {"ok": False, "status": "Failed", "error": "Invoice not found."}
-        if (bill["document_type"] or "") == "Non-GST Test Invoice" or str(bill["invoice_no"] or "").startswith(("PREVIEW-", "TEST-")):
+        if (bill["document_type"] or "") in ("Non-GST Test Invoice", "GST Tax Invoice Test Preview") or str(bill["invoice_no"] or "").startswith(("PREVIEW-", "TEST-")):
             return {"ok": False, "status": "Blocked", "error": "Development test invoices cannot be sent through production WhatsApp automation."}
         if kind == "service":
             items = conn.execute(
@@ -1912,14 +2006,14 @@ def health():
 def dashboard():
     today = date.today().isoformat()
     with db_conn() as conn:
-        sales = conn.execute("SELECT COALESCE(SUM(total),0) v, COUNT(*) n FROM sales WHERE sale_date=?", (today,)).fetchone()
-        services = conn.execute("SELECT COALESCE(SUM(total),0) v, COUNT(*) n FROM services WHERE service_date=?", (today,)).fetchone()
+        sales = conn.execute("SELECT COALESCE(SUM(total),0) v, COUNT(*) n FROM sales WHERE sale_date=? AND COALESCE(is_preview,0)=0", (today,)).fetchone()
+        services = conn.execute("SELECT COALESCE(SUM(total),0) v, COUNT(*) n FROM services WHERE service_date=? AND COALESCE(is_preview,0)=0", (today,)).fetchone()
         purchases = conn.execute("SELECT COALESCE(SUM(subtotal),0) v, COUNT(*) n FROM purchases WHERE purchase_date=?", (today,)).fetchone()
         stock = conn.execute("SELECT COUNT(*) n, COALESCE(SUM(qty*purchase_price),0) v FROM parts").fetchone()
         low = conn.execute("SELECT * FROM parts WHERE qty<=min_qty ORDER BY qty ASC, name LIMIT 8").fetchall()
         low_count = conn.execute("SELECT COUNT(*) FROM parts WHERE qty<=min_qty").fetchone()[0]
-        recent_sales = conn.execute("SELECT id,invoice_no,sale_date,customer_name,total FROM sales ORDER BY id DESC LIMIT 5").fetchall()
-        recent_services = conn.execute("SELECT id,invoice_no,service_date,customer_name,vehicle_no,total FROM services ORDER BY id DESC LIMIT 5").fetchall()
+        recent_sales = conn.execute("SELECT id,invoice_no,sale_date,customer_name,total FROM sales WHERE COALESCE(is_preview,0)=0 ORDER BY id DESC LIMIT 5").fetchall()
+        recent_services = conn.execute("SELECT id,invoice_no,service_date,customer_name,vehicle_no,total FROM services WHERE COALESCE(is_preview,0)=0 ORDER BY id DESC LIMIT 5").fetchall()
     backup_files = sorted(BACKUP_DIR.glob("garage_backup_*.sqlite3"), key=lambda p: p.stat().st_mtime, reverse=True)
     return render_template("dashboard.html", sales=sales, services=services, purchases=purchases,
                            stock=stock, low=low, low_count=low_count, recent_sales=recent_sales,
@@ -2254,7 +2348,7 @@ def tyre_dashboard():
             "SELECT DISTINCT s.* FROM sales s "
             "LEFT JOIN sale_items si ON si.sale_id=s.id "
             "LEFT JOIN parts p ON p.id=si.part_id "
-            "WHERE s.sale_channel='tyre' OR p.item_kind='tyre' "
+            "WHERE (s.sale_channel='tyre' OR p.item_kind='tyre') AND COALESCE(s.is_preview,0)=0 "
             "ORDER BY s.sale_date DESC, s.id DESC LIMIT 8"
         ).fetchall()
         recent_purchases = conn.execute(
@@ -2662,7 +2756,7 @@ def tyre_sales_list():
             "SELECT DISTINCT s.* FROM sales s "
             "LEFT JOIN sale_items si ON si.sale_id=s.id "
             "LEFT JOIN parts p ON p.id=si.part_id "
-            "WHERE s.sale_channel='tyre' OR p.item_kind='tyre' "
+            "WHERE (s.sale_channel='tyre' OR p.item_kind='tyre') AND COALESCE(s.is_preview,0)=0 "
             "ORDER BY s.sale_date DESC, s.id DESC LIMIT 100"
         ).fetchall()
     return render_template("tyre_sales.html", sales=rows)
@@ -2703,13 +2797,13 @@ def tyre_reports():
         sales_total = conn.execute(
             "SELECT COALESCE(SUM(si.amount),0) FROM sale_items si "
             "JOIN sales s ON s.id=si.sale_id JOIN parts p ON p.id=si.part_id "
-            "WHERE p.item_kind='tyre' AND s.sale_date BETWEEN ? AND ?",
+            "WHERE p.item_kind='tyre' AND COALESCE(s.is_preview,0)=0 AND s.sale_date BETWEEN ? AND ?",
             (start, end),
         ).fetchone()[0]
         service_tyre_total = conn.execute(
             "SELECT COALESCE(SUM(si.amount),0) FROM service_items si "
             "JOIN services sv ON sv.id=si.service_id JOIN parts p ON p.id=si.part_id "
-            "WHERE p.item_kind='tyre' AND si.item_type='part' AND sv.service_date BETWEEN ? AND ?",
+            "WHERE p.item_kind='tyre' AND si.item_type='part' AND COALESCE(sv.is_preview,0)=0 AND sv.service_date BETWEEN ? AND ?",
             (start, end),
         ).fetchone()[0]
         purchase_total = conn.execute(
@@ -2722,7 +2816,7 @@ def tyre_reports():
             "SELECT DISTINCT s.* FROM sales s "
             "LEFT JOIN sale_items si ON si.sale_id=s.id "
             "LEFT JOIN parts p ON p.id=si.part_id "
-            "WHERE (s.sale_channel='tyre' OR p.item_kind='tyre') AND s.sale_date BETWEEN ? AND ? "
+            "WHERE (s.sale_channel='tyre' OR p.item_kind='tyre') AND COALESCE(s.is_preview,0)=0 AND s.sale_date BETWEEN ? AND ? "
             "ORDER BY s.sale_date DESC, s.id DESC",
             (start, end),
         ).fetchall()
@@ -3110,7 +3204,7 @@ def tyre_purchase_edit(purchase_id: int):
 @app.get("/sales")
 def sales_list():
     with db_conn() as conn:
-        rows = conn.execute("SELECT * FROM sales ORDER BY sale_date DESC,id DESC LIMIT 100").fetchall()
+        rows = conn.execute("SELECT * FROM sales WHERE COALESCE(is_preview,0)=0 ORDER BY sale_date DESC,id DESC LIMIT 100").fetchall()
     return render_template("sales.html", sales=rows)
 
 
@@ -3139,14 +3233,16 @@ def _sale_new_impl(channel: str = "general"):
                 raise ValueError("Selling rate must be greater than ₹0.")
             tax_params = _extract_discount_and_gst_params(request.form, default_is_gst=False)
             invoice_no = next_number(
-                "PREVIEW-SAL" if (is_dev_testing_mode() and tax_params["document_type"] == "Non-GST Test Invoice") else "SAL",
+                "PREVIEW-SAL" if (is_dev_testing_mode() and tax_params["document_type"] in ("Non-GST Test Invoice", "GST Tax Invoice Test Preview")) else "SAL",
                 "sales",
                 "invoice_no",
             )
             whatsapp_consent = request.form.get("whatsapp_consent") == "1"
             with db_conn() as conn:
+                raw_pids = [i for i, pid in enumerate(request.form.getlist("part_id")) if str(pid).strip()]
                 line_inputs = []
                 for idx_r, (part_id, qty, rate) in enumerate(rows):
+                    form_row_idx = raw_pids[idx_r] if idx_r < len(raw_pids) else idx_r
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
                         raise FormValidationError("A selected part no longer exists. Refresh and try again.", field="part_id", section="Items", row_index=idx_r, row_group="part")
@@ -3154,6 +3250,9 @@ def _sale_new_impl(channel: str = "general"):
                     if qty > before:
                         raise FormValidationError(f"Only {before:g} {part['unit']} are available. You entered {qty:g}.", field="qty", section="Items", row_index=idx_r, row_group="part")
                     p_basis = (part["selling_price_basis"] or "inherit").strip().lower()
+                    eff_tc, line_treat, line_reason = _resolve_line_tax_treatment(
+                        part["tax_classification"] or "Taxable", request.form, form_row_idx, row_group="part", section="Items"
+                    )
                     line_inputs.append({
                         "part": part,
                         "part_id": part_id,
@@ -3163,7 +3262,9 @@ def _sale_new_impl(channel: str = "general"):
                         "rate": rate,
                         "gst_rate": float(part["gst_rate"] or 0),
                         "hsn_code": part["hsn_code"] or "",
-                        "tax_classification": part["tax_classification"] or "Taxable",
+                        "tax_classification": eff_tc,
+                        "line_tax_treatment": line_treat,
+                        "line_tax_reason": line_reason,
                         "tax_config_status": part["tax_config_status"] or "Configured",
                         "price_basis": "" if p_basis == "inherit" else p_basis,
                     })
@@ -3190,14 +3291,15 @@ def _sale_new_impl(channel: str = "general"):
                     if cust_gst_row and (cust_gst_row["gstin"] or "").strip():
                         tax_params["customer_gstin"] = cust_gst_row["gstin"].strip().upper()
                         tax_params["supply_type"] = "B2B"
+                is_prev_flag = 1 if (doc_type in ("Non-GST Test Invoice", "GST Tax Invoice Test Preview") or invoice_no.startswith(("PREVIEW-", "TEST-"))) else 0
                 cur = conn.execute(
                     "INSERT INTO sales(invoice_no,sale_date,customer_id,customer_name,customer_phone,customer_address,"
                     "subtotal,discount,advance,total,payment_mode,sale_channel,notes,"
                     "is_gst_bill,gst_price_basis,shop_state,place_of_supply,discount_mode,discount_value,"
                     "taxable_total,cgst_total,sgst_total,igst_total,tax_total,"
-                    "document_type,seller_gstin,customer_gstin,customer_state,delivery_address,supply_type,reverse_charge,"
+                    "document_type,seller_gstin,customer_gstin,customer_state,delivery_address,supply_type,reverse_charge,is_preview,"
                     "qr_profile_id,qr_display_name_snapshot,qr_account_holder_snapshot,qr_upi_id_snapshot,qr_category_snapshot,qr_image_filename_snapshot,qr_selected_at,created_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         invoice_no, sale_date, customer_id, customer_name, customer_phone, customer_address,
                         tax_res["subtotal"], tax_res["discount_amount"], tax_res["advance"], tax_res["total"],
@@ -3206,7 +3308,7 @@ def _sale_new_impl(channel: str = "general"):
                         tax_res["discount_mode"], tax_res["discount_value"],
                         tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
                         doc_type, tax_params["seller_gstin"], tax_params["customer_gstin"], tax_params["customer_state"],
-                        tax_params["delivery_address"], tax_params["supply_type"], tax_params["reverse_charge"],
+                        tax_params["delivery_address"], tax_params["supply_type"], tax_params["reverse_charge"], is_prev_flag,
                         qr_sel["qr_profile_id"], qr_sel["qr_display_name_snapshot"], qr_sel["qr_account_holder_snapshot"],
                         qr_sel["qr_upi_id_snapshot"], qr_sel["qr_category_snapshot"], qr_sel["qr_image_filename_snapshot"], qr_sel["qr_selected_at"],
                         now_text(),
@@ -3222,11 +3324,12 @@ def _sale_new_impl(channel: str = "general"):
                     after = round(before - qty, 3)
                     conn.execute(
                         "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,"
-                        "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total,price_basis,unit_snapshot) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "gst_rate,hsn_code,tax_classification,line_tax_treatment,line_tax_reason,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total,price_basis,unit_snapshot) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             sale_id, part_id, part["part_no"], part["name"], qty, rate, ln["gross_amount"],
                             ln["gst_rate"], ln["hsn_code"], ln["tax_classification"],
+                            ln.get("line_tax_treatment", ""), ln.get("line_tax_reason", ""),
                             ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
                             ln.get("price_basis", tax_params["price_basis"]), part["unit"] or "pcs",
                         ),
@@ -3354,7 +3457,7 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
 
                 # 2. Validate and calculate tax lines
                 line_inputs = []
-                for part_id, qty, rate in rows:
+                for idx_r, (part_id, qty, rate) in enumerate(rows):
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
                         raise ValueError("A selected part no longer exists. Refresh and try again.")
@@ -3370,6 +3473,13 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                         item_hsn = part["hsn_code"] or ""
                         item_tc = part["tax_classification"] or "Taxable"
                         item_cfg_status = part["tax_config_status"] or "Configured"
+                    master_tc = part["tax_classification"] or "Taxable"
+                    if master_tc == SELECTABLE_TAX_CLASSIFICATION:
+                        item_tc, line_treat, line_reason = _resolve_line_tax_treatment(
+                            master_tc, request.form, idx_r, row_group="part", section="Items"
+                        )
+                    else:
+                        line_treat, line_reason = "", ""
                     p_basis = (part["selling_price_basis"] or "inherit").strip().lower()
                     line_inputs.append({
                         "part": part,
@@ -3379,6 +3489,8 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                         "gst_rate": item_gst,
                         "hsn_code": item_hsn,
                         "tax_classification": item_tc,
+                        "line_tax_treatment": line_treat,
+                        "line_tax_reason": line_reason,
                         "tax_config_status": item_cfg_status,
                         "price_basis": "" if p_basis == "inherit" else p_basis,
                     })
@@ -3412,11 +3524,12 @@ def _sale_edit_impl(sale_id: int, channel: str | None = None):
                     after = round(before - qty, 3)
                     conn.execute(
                         "INSERT INTO sale_items(sale_id,part_id,part_no_snapshot,part_name_snapshot,qty,rate,amount,"
-                        "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total,price_basis,unit_snapshot) "
-                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "gst_rate,hsn_code,tax_classification,line_tax_treatment,line_tax_reason,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total,price_basis,unit_snapshot) "
+                        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             sale_id, part_id, part["part_no"], part["name"], qty, rate, ln["gross_amount"],
                             ln["gst_rate"], ln["hsn_code"], ln["tax_classification"],
+                            ln.get("line_tax_treatment", ""), ln.get("line_tax_reason", ""),
                             ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
                             ln.get("price_basis", tax_params["price_basis"]), part["unit"] or "pcs",
                         ),
@@ -3545,7 +3658,7 @@ def sales_pdf(sale_id: int):
 @app.get("/services")
 def services_list():
     with db_conn() as conn:
-        rows = conn.execute("SELECT * FROM services ORDER BY service_date DESC,id DESC LIMIT 100").fetchall()
+        rows = conn.execute("SELECT * FROM services WHERE COALESCE(is_preview,0)=0 ORDER BY service_date DESC,id DESC LIMIT 100").fetchall()
     return render_template("services.html", services=rows)
 
 
@@ -3580,15 +3693,17 @@ def service_new():
             payment_mode = validate_payment_mode(request.form.get("payment_mode", "Cash"))
             tax_params = _extract_discount_and_gst_params(request.form, default_is_gst=False)
             invoice_no = next_number(
-                "PREVIEW-SVC" if (is_dev_testing_mode() and tax_params["document_type"] == "Non-GST Test Invoice") else "INV",
+                "PREVIEW-SVC" if (is_dev_testing_mode() and tax_params["document_type"] in ("Non-GST Test Invoice", "GST Tax Invoice Test Preview")) else "INV",
                 "services",
                 "invoice_no",
             )
             job_card_no = next_number("JOB", "services", "job_card_no")
             whatsapp_consent = request.form.get("whatsapp_consent") == "1"
             with db_conn() as conn:
+                raw_pids = [i for i, pid in enumerate(request.form.getlist("part_part_id")) if str(pid).strip()]
                 line_inputs = []
                 for idx_p, (part_id, qty, rate) in enumerate(part_rows):
+                    form_row_idx = raw_pids[idx_p] if idx_p < len(raw_pids) else idx_p
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
                         raise FormValidationError("A selected part no longer exists. Refresh and try again.", field="part_part_id", section="Spare Parts & Tyres", row_index=idx_p, row_group="part")
@@ -3596,6 +3711,9 @@ def service_new():
                     if qty > before:
                         raise FormValidationError(f"Only {before:g} {part['unit']} are available. You entered {qty:g}.", field="part_qty", section="Spare Parts & Tyres", row_index=idx_p, row_group="part")
                     p_basis = (part["selling_price_basis"] or "inherit").strip().lower()
+                    eff_tc, line_treat, line_reason = _resolve_line_tax_treatment(
+                        part["tax_classification"] or "Taxable", request.form, form_row_idx, row_group="part", section="Spare Parts & Tyres"
+                    )
                     line_inputs.append({
                         "kind": "part",
                         "part": part,
@@ -3606,7 +3724,9 @@ def service_new():
                         "rate": rate,
                         "gst_rate": float(part["gst_rate"] or 0),
                         "hsn_code": part["hsn_code"] or "",
-                        "tax_classification": part["tax_classification"] or "Taxable",
+                        "tax_classification": eff_tc,
+                        "line_tax_treatment": line_treat,
+                        "line_tax_reason": line_reason,
                         "tax_config_status": part["tax_config_status"] or "Configured",
                         "price_basis": "" if p_basis == "inherit" else p_basis,
                     })
@@ -3656,14 +3776,15 @@ def service_new():
                     if cust_gst_row and (cust_gst_row["gstin"] or "").strip():
                         tax_params["customer_gstin"] = cust_gst_row["gstin"].strip().upper()
                         tax_params["supply_type"] = "B2B"
+                is_prev_flag = 1 if (doc_type in ("Non-GST Test Invoice", "GST Tax Invoice Test Preview") or invoice_no.startswith(("PREVIEW-", "TEST-"))) else 0
                 cur = conn.execute(
                     "INSERT INTO services(invoice_no,job_card_no,service_date,customer_id,customer_name,customer_phone,"
                     "vehicle_no,vehicle_model,last_km,parts_cost,service_cost,discount,advance,total,payment_mode,notes,"
                     "is_gst_bill,gst_price_basis,shop_state,place_of_supply,discount_mode,discount_value,"
                     "taxable_total,cgst_total,sgst_total,igst_total,tax_total,"
-                    "document_type,seller_gstin,customer_gstin,customer_state,delivery_address,supply_type,reverse_charge,"
+                    "document_type,seller_gstin,customer_gstin,customer_state,delivery_address,supply_type,reverse_charge,is_preview,"
                     "qr_profile_id,qr_display_name_snapshot,qr_account_holder_snapshot,qr_upi_id_snapshot,qr_category_snapshot,qr_image_filename_snapshot,qr_selected_at,job_card_id,created_at) "
-                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         invoice_no, job_card_no, service_date, customer_id, customer_name, customer_phone,
                         vehicle_no, vehicle_model, last_km, parts_cost, service_cost,
@@ -3673,7 +3794,7 @@ def service_new():
                         tax_res["discount_mode"], tax_res["discount_value"],
                         tax_res["taxable_total"], tax_res["cgst_total"], tax_res["sgst_total"], tax_res["igst_total"], tax_res["tax_total"],
                         doc_type, tax_params["seller_gstin"], tax_params["customer_gstin"], tax_params["customer_state"],
-                        tax_params["delivery_address"], tax_params["supply_type"], tax_params["reverse_charge"],
+                        tax_params["delivery_address"], tax_params["supply_type"], tax_params["reverse_charge"], is_prev_flag,
                         qr_sel["qr_profile_id"], qr_sel["qr_display_name_snapshot"], qr_sel["qr_account_holder_snapshot"],
                         qr_sel["qr_upi_id_snapshot"], qr_sel["qr_category_snapshot"], qr_sel["qr_image_filename_snapshot"], qr_sel["qr_selected_at"],
                         linked_jc_id, now_text(),
@@ -3699,11 +3820,12 @@ def service_new():
                         after = round(before - qty, 3)
                         conn.execute(
                             "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount,"
-                            "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
-                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            "gst_rate,hsn_code,tax_classification,line_tax_treatment,line_tax_reason,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (
                                 service_id, "part", part_id, part["name"], qty, rate, ln["gross_amount"],
                                 ln["gst_rate"], ln["hsn_code"], ln["tax_classification"],
+                                ln.get("line_tax_treatment", ""), ln.get("line_tax_reason", ""),
                                 ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
                             ),
                         )
@@ -3903,7 +4025,7 @@ def service_edit(service_id: int):
 
                 # 2. Validate and calculate taxes
                 line_inputs = []
-                for part_id, qty, rate in part_rows:
+                for idx_p, (part_id, qty, rate) in enumerate(part_rows):
                     part = conn.execute("SELECT * FROM parts WHERE id=?", (part_id,)).fetchone()
                     if not part:
                         raise ValueError("A selected part no longer exists. Refresh and try again.")
@@ -3912,11 +4034,19 @@ def service_edit(service_id: int):
                         raise ValueError(f"Insufficient stock for {part['name']}. Available: {before:g} {part['unit']}.")
                     if part_id in old_gst_by_part:
                         item_gst, item_hsn, item_tc = old_gst_by_part[part_id]
+                        item_cfg_status = "Configured"
                     else:
                         item_gst = float(part["gst_rate"] or 0)
                         item_hsn = part["hsn_code"] or ""
                         item_tc = part["tax_classification"] or "Taxable"
                         item_cfg_status = part["tax_config_status"] or "Configured"
+                    master_tc = part["tax_classification"] or "Taxable"
+                    if master_tc == SELECTABLE_TAX_CLASSIFICATION:
+                        item_tc, line_treat, line_reason = _resolve_line_tax_treatment(
+                            master_tc, request.form, idx_p, row_group="part", section="Spare Parts & Tyres"
+                        )
+                    else:
+                        line_treat, line_reason = "", ""
                     p_basis = (part["selling_price_basis"] or "inherit").strip().lower()
                     line_inputs.append({
                         "kind": "part",
@@ -3927,6 +4057,8 @@ def service_edit(service_id: int):
                         "gst_rate": item_gst,
                         "hsn_code": item_hsn,
                         "tax_classification": item_tc,
+                        "line_tax_treatment": line_treat,
+                        "line_tax_reason": line_reason,
                         "tax_config_status": "Configured" if part_id in old_gst_by_part else item_cfg_status,
                         "price_basis": "" if p_basis == "inherit" else p_basis,
                     })
@@ -3975,11 +4107,12 @@ def service_edit(service_id: int):
                         after = round(before - qty, 3)
                         conn.execute(
                             "INSERT INTO service_items(service_id,item_type,part_id,item_name,qty,rate,amount,"
-                            "gst_rate,hsn_code,tax_classification,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
-                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            "gst_rate,hsn_code,tax_classification,line_tax_treatment,line_tax_reason,discount_alloc,taxable_value,cgst_amount,sgst_amount,igst_amount,line_total) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             (
                                 service_id, "part", part_id, part["name"], qty, rate, ln["gross_amount"],
                                 ln["gst_rate"], ln["hsn_code"], ln["tax_classification"],
+                                ln.get("line_tax_treatment", ""), ln.get("line_tax_reason", ""),
                                 ln["discount_alloc"], ln["taxable_value"], ln["cgst_amount"], ln["sgst_amount"], ln["igst_amount"], ln["line_total"],
                             ),
                         )
@@ -4570,8 +4703,8 @@ def customers_list():
 def customer_detail(customer_id: int):
     with db_conn() as conn:
         customer = conn.execute("SELECT * FROM customers WHERE id=?", (customer_id,)).fetchone()
-        sales = conn.execute("SELECT * FROM sales WHERE customer_id=? ORDER BY sale_date DESC,id DESC", (customer_id,)).fetchall()
-        services = conn.execute("SELECT * FROM services WHERE customer_id=? ORDER BY service_date DESC,id DESC", (customer_id,)).fetchall()
+        sales = conn.execute("SELECT * FROM sales WHERE customer_id=? AND COALESCE(is_preview,0)=0 ORDER BY sale_date DESC,id DESC", (customer_id,)).fetchall()
+        services = conn.execute("SELECT * FROM services WHERE customer_id=? AND COALESCE(is_preview,0)=0 ORDER BY service_date DESC,id DESC", (customer_id,)).fetchall()
     if not customer:
         abort(404)
     return render_template("customer_detail.html", customer=customer, sales=sales, services=services)
@@ -4590,11 +4723,11 @@ def reports():
         flash(str(exc), "error")
         start, end = default_start, default_end
     with db_conn() as conn:
-        sales_total = conn.execute("SELECT COALESCE(SUM(total),0) FROM sales WHERE sale_date BETWEEN ? AND ?", (start, end)).fetchone()[0]
+        sales_total = conn.execute("SELECT COALESCE(SUM(total),0) FROM sales WHERE sale_date BETWEEN ? AND ? AND COALESCE(is_preview,0)=0", (start, end)).fetchone()[0]
         purchase_total = conn.execute("SELECT COALESCE(SUM(subtotal),0) FROM purchases WHERE purchase_date BETWEEN ? AND ?", (start, end)).fetchone()[0]
-        service_total = conn.execute("SELECT COALESCE(SUM(total),0) FROM services WHERE service_date BETWEEN ? AND ?", (start, end)).fetchone()[0]
-        sales_rows = conn.execute("SELECT * FROM sales WHERE sale_date BETWEEN ? AND ? ORDER BY sale_date DESC,id DESC", (start, end)).fetchall()
-        service_rows = conn.execute("SELECT * FROM services WHERE service_date BETWEEN ? AND ? ORDER BY service_date DESC,id DESC", (start, end)).fetchall()
+        service_total = conn.execute("SELECT COALESCE(SUM(total),0) FROM services WHERE service_date BETWEEN ? AND ? AND COALESCE(is_preview,0)=0", (start, end)).fetchone()[0]
+        sales_rows = conn.execute("SELECT * FROM sales WHERE sale_date BETWEEN ? AND ? AND COALESCE(is_preview,0)=0 ORDER BY sale_date DESC,id DESC", (start, end)).fetchall()
+        service_rows = conn.execute("SELECT * FROM services WHERE service_date BETWEEN ? AND ? AND COALESCE(is_preview,0)=0 ORDER BY service_date DESC,id DESC", (start, end)).fetchall()
         purchase_rows = conn.execute("SELECT * FROM purchases WHERE purchase_date BETWEEN ? AND ? ORDER BY purchase_date DESC,id DESC", (start, end)).fetchall()
         stock_rows = conn.execute("SELECT * FROM parts ORDER BY name").fetchall()
         stock_summary = conn.execute("SELECT COUNT(*) n, COALESCE(SUM(qty*purchase_price),0) v, COALESCE(SUM(CASE WHEN qty<=min_qty THEN 1 ELSE 0 END),0) low FROM parts").fetchone()
@@ -4841,9 +4974,9 @@ def export_reports():
     writer = csv.writer(output)
     writer.writerow(["Type", "Date", "Reference", "Customer/Supplier", "Vehicle", "Amount"])
     with db_conn() as conn:
-        for row in conn.execute("SELECT sale_date,invoice_no,customer_name,total FROM sales WHERE sale_date BETWEEN ? AND ? ORDER BY sale_date", (start, end)):
+        for row in conn.execute("SELECT sale_date,invoice_no,customer_name,total FROM sales WHERE sale_date BETWEEN ? AND ? AND COALESCE(is_preview,0)=0 ORDER BY sale_date", (start, end)):
             writer.writerow([csv_safe(v) for v in ["Sales", row[0], row[1], row[2], "", row[3]]])
-        for row in conn.execute("SELECT service_date,invoice_no,customer_name,vehicle_no,total FROM services WHERE service_date BETWEEN ? AND ? ORDER BY service_date", (start, end)):
+        for row in conn.execute("SELECT service_date,invoice_no,customer_name,vehicle_no,total FROM services WHERE service_date BETWEEN ? AND ? AND COALESCE(is_preview,0)=0 ORDER BY service_date", (start, end)):
             writer.writerow([csv_safe(v) for v in ["Service", row[0], row[1], row[2], row[3], row[4]]])
         for row in conn.execute("SELECT purchase_date,purchase_no,supplier_name,subtotal FROM purchases WHERE purchase_date BETWEEN ? AND ? ORDER BY purchase_date", (start, end)):
             writer.writerow([csv_safe(v) for v in ["Purchase", row[0], row[1], row[2], "", row[3]]])

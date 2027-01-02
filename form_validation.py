@@ -211,6 +211,8 @@ def restore_sale_form(form: Any, existing: Any = None) -> tuple[FormObj, list[Fo
     part_ids = form.getlist("part_id")
     qtys = form.getlist("qty")
     rates = form.getlist("rate")
+    treats = form.getlist("line_tax_treatment")
+    reasons = form.getlist("line_tax_reason")
     items: list[FormObj] = []
     n = max(len(part_ids), len(qtys), len(rates), 1)
     for i in range(n):
@@ -218,6 +220,8 @@ def restore_sale_form(form: Any, existing: Any = None) -> tuple[FormObj, list[Fo
         pid = int(raw_pid) if str(raw_pid).isdigit() else 0
         q_raw = qtys[i] if i < len(qtys) else "1"
         r_raw = rates[i] if i < len(rates) else "0"
+        t_raw = treats[i] if i < len(treats) else ""
+        rs_raw = reasons[i] if i < len(reasons) else ""
         try:
             amt = round(float(q_raw or 0) * float(r_raw or 0), 2)
         except (TypeError, ValueError):
@@ -227,6 +231,8 @@ def restore_sale_form(form: Any, existing: Any = None) -> tuple[FormObj, list[Fo
             "raw_part_id": raw_pid,
             "qty": _to_qty(q_raw, 1),
             "rate": _to_float(r_raw, 0.0),
+            "line_tax_treatment": t_raw,
+            "line_tax_reason": rs_raw,
             "amount": amt,
         }))
     return bill, items
@@ -257,6 +263,8 @@ def restore_service_form(form: Any, existing: Any = None) -> tuple[FormObj, list
     p_ids = form.getlist("part_part_id")
     p_qtys = form.getlist("part_qty")
     p_rates = form.getlist("part_rate")
+    p_treats = form.getlist("line_tax_treatment")
+    p_reasons = form.getlist("line_tax_reason")
     part_items: list[FormObj] = []
     pn = max(len(p_ids), len(p_qtys), len(p_rates), 0)
     for i in range(pn):
@@ -264,13 +272,22 @@ def restore_service_form(form: Any, existing: Any = None) -> tuple[FormObj, list
         pid = int(raw_pid) if str(raw_pid).isdigit() else 0
         q_raw = p_qtys[i] if i < len(p_qtys) else "1"
         r_raw = p_rates[i] if i < len(p_rates) else "0"
+        t_raw = p_treats[i] if i < len(p_treats) else ""
+        rs_raw = p_reasons[i] if i < len(p_reasons) else ""
         if not raw_pid and (not q_raw or q_raw == "1") and (not r_raw or r_raw == "0"):
             continue
         try:
             amt = round(float(q_raw or 0) * float(r_raw or 0), 2)
         except (TypeError, ValueError):
             amt = 0.0
-        part_items.append(FormObj({"part_id": pid, "qty": _to_qty(q_raw, 1), "rate": _to_float(r_raw, 0.0), "amount": amt}))
+        part_items.append(FormObj({
+            "part_id": pid,
+            "qty": _to_qty(q_raw, 1),
+            "rate": _to_float(r_raw, 0.0),
+            "line_tax_treatment": t_raw,
+            "line_tax_reason": rs_raw,
+            "amount": amt,
+        }))
 
     l_names = form.getlist("labour_name")
     l_amts = form.getlist("labour_amount")

@@ -196,7 +196,7 @@ class GstPdfAndWhatsAppTests(unittest.TestCase):
         prev_pdf = self.root / "dev_test_previews" / "sales_PREVIEW-DRF-0001.pdf"
         self.assertTrue(prev_pdf.is_file())
         ptxt = self._pdf_text(prev_pdf)
-        self.assertIn("DRAFT PREVIEW - NOT VALID FOR TAX OR ACCOUNTING", ptxt)
+        self.assertIn("DEVELOPMENT PREVIEW - NOT VALID FOR TAX OR ACCOUNTING", ptxt)
         self.assertNotIn("GST Rate Summary", ptxt)
 
         with garage_app.db_conn() as conn:

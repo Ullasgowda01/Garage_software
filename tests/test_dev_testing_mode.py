@@ -52,6 +52,11 @@ class DevelopmentTestingModeTests(unittest.TestCase):
                 "VALUES('TYR-UNC','CEAT Unconfigured','CEAT','pcs',800,1100,15,2,'tyre',0,'','Not yet configured','GST configuration required','2027-01-01','2027-01-01')"
             )
             self.tyre_unc = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+            conn.execute(
+                "INSERT INTO parts(part_no,name,unit,purchase_price,sale_price,qty,min_qty,item_kind,gst_rate,hsn_code,tax_classification,tax_config_status,created_at,updated_at) "
+                "VALUES('EXM-01','Exempt Manual','pcs',50,200,15,2,'spare_part',0,'49011010','Exempt','Configured','2027-01-01','2027-01-01')"
+            )
+            self.part_exempt = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
 
     def tearDown(self) -> None:
         garage_app.DB_PATH = self.orig_db
@@ -66,9 +71,9 @@ class DevelopmentTestingModeTests(unittest.TestCase):
             return "\n".join((page.extract_text() or "") for page in reader.pages)
 
     def test_01_sales_create_edit_switch_gst_and_non_gst_test(self) -> None:
-        # Banner and early document type selector present
+        # Early document type selector present (and no dev banner on normal UI)
         form_html = self.client.get("/sales/new").get_data(as_text=True)
-        self.assertIn("DEVELOPMENT TESTING MODE", form_html)
+        self.assertNotIn("DEVELOPMENT TESTING MODE", form_html)
         self.assertLess(form_html.index("Document Type"), form_html.index("Items sold"))
 
         # 1) Create GST Tax Invoice
@@ -120,7 +125,7 @@ class DevelopmentTestingModeTests(unittest.TestCase):
         self.assertTrue(tpdf.is_file())
         txt = self._pdf_text(tpdf)
         self.assertIn("NON-GST DRAFT PREVIEW", txt)
-        self.assertIn("DRAFT PREVIEW - NOT VALID FOR TAX OR ACCOUNTING", txt)
+        self.assertIn("DEVELOPMENT PREVIEW - NOT VALID FOR TAX OR ACCOUNTING", txt)
         self.assertNotIn("TEST - NOT A TAX INVOICE", txt)
         self.assertIn("Authorised Signatory", txt)
         self.assertNotIn("GST Rate Summary", txt)
@@ -325,10 +330,66 @@ class DevelopmentTestingModeTests(unittest.TestCase):
                 "part_rate": "400",
             })
             self.assertEqual(r_prod_ng.status_code, 422)
+
+            r_prod_gst_prev = self.client.post("/sales/new", data={
+                "customer_name": "Prod Buyer",
+                "customer_phone": "9876543244",
+                "sale_date": "2027-01-02",
+                "payment_mode": "Cash",
+                "document_type": "GST Tax Invoice Test Preview",
+                "part_id": str(self.part_exempt),
+                "qty": "1",
+                "rate": "200",
+            })
+            self.assertEqual(r_prod_gst_prev.status_code, 422)
         finally:
             garage_app.app.testing = True
             if old_env is not None:
                 os.environ["FLASK_ENV"] = old_env
+
+    def test_04_gst_test_preview_allows_exempt_and_unconfigured_items_with_zero_gst(self) -> None:
+        # Sales GST Tax Invoice Test Preview with Exempt item -> allowed, 0 GST, PREVIEW-SAL-*
+        r_ex = self.client.post("/sales/new", data={
+            "customer_name": "Exempt Preview Buyer",
+            "customer_phone": "9876543255",
+            "sale_date": "2027-01-02",
+            "payment_mode": "Cash",
+            "document_type": "GST Tax Invoice Test Preview",
+            "place_of_supply": "Karnataka",
+            "part_id": str(self.part_exempt),
+            "qty": "2",
+            "rate": "200",
+        })
+        self.assertEqual(r_ex.status_code, 302)
+        with garage_app.db_conn() as conn:
+            sb = conn.execute("SELECT * FROM sales ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertTrue(sb["invoice_no"].startswith("PREVIEW-SAL-"))
+        self.assertEqual(sb["document_type"], "GST Tax Invoice Test Preview")
+        self.assertEqual(sb["is_gst_bill"], 1)
+        self.assertAlmostEqual(float(sb["tax_total"]), 0.0, places=2)
+        self.assertAlmostEqual(float(sb["total"]), 400.0, places=2)
+        self.client.get(f"/sales/{sb['id']}/pdf")
+        stxt = self._pdf_text(self.root / "test_invoices" / f"sales_{sb['invoice_no']}.pdf")
+        self.assertIn("GST TAX INVOICE PREVIEW", stxt)
+        self.assertIn("DEVELOPMENT PREVIEW - NOT VALID FOR TAX OR ACCOUNTING", stxt)
+
+        # Tyre Sales GST Tax Invoice Test Preview with unconfigured tyre -> allowed, 0 GST
+        r_tu = self.client.post("/tyres/sales/new", data={
+            "customer_name": "Tyre Preview Buyer",
+            "customer_phone": "9876543256",
+            "sale_date": "2027-01-02",
+            "payment_mode": "UPI",
+            "document_type": "GST Tax Invoice Test Preview",
+            "part_id": str(self.tyre_unc),
+            "qty": "1",
+            "rate": "1100",
+        })
+        self.assertEqual(r_tu.status_code, 302)
+        with garage_app.db_conn() as conn:
+            tb = conn.execute("SELECT * FROM sales ORDER BY id DESC LIMIT 1").fetchone()
+        self.assertTrue(tb["invoice_no"].startswith("PREVIEW-SAL-"))
+        self.assertAlmostEqual(float(tb["tax_total"]), 0.0, places=2)
+        self.assertAlmostEqual(float(tb["total"]), 1100.0, places=2)
 
 
 if __name__ == "__main__":

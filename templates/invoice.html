@@ -46,8 +46,8 @@
         </div>
       </div>
       <div class="invoice-title">
-        <span>{{ 'NON-GST DRAFT PREVIEW' if bill.document_type == 'Non-GST Test Invoice' else ('TAX INVOICE' if bill.is_gst_bill else ('BILL OF SUPPLY' if bill.document_type == 'Bill of Supply' else ('SERVICE INVOICE' if kind=='service' else 'SALES INVOICE'))) }}</span>
-        <small>{{ 'DRAFT PREVIEW — NOT VALID FOR TAX OR ACCOUNTING' if bill.document_type == 'Non-GST Test Invoice' else (('GST Service Invoice' if kind=='service' else 'GST Sales Invoice') if bill.is_gst_bill else shop.business_type) }}</small>
+        <span>{{ 'GST TAX INVOICE PREVIEW' if bill.document_type == 'GST Tax Invoice Test Preview' else ('NON-GST DRAFT PREVIEW' if bill.document_type == 'Non-GST Test Invoice' else ('TAX INVOICE' if bill.is_gst_bill else ('BILL OF SUPPLY' if bill.document_type == 'Bill of Supply' else ('SERVICE INVOICE' if kind=='service' else 'SALES INVOICE')))) }}</span>
+        <small>{{ 'DEVELOPMENT PREVIEW — NOT VALID FOR TAX OR ACCOUNTING' if bill.document_type in ('Non-GST Test Invoice', 'GST Tax Invoice Test Preview') else (('GST Service Invoice' if kind=='service' else 'GST Sales Invoice') if bill.is_gst_bill else shop.business_type) }}</small>
         {% if rev_count > 0 %}
         <small class="invoice-rev-tag">Current Version: Rev #{{ rev_count }}</small>
         {% endif %}
@@ -120,7 +120,7 @@
       <div class="invoice-notes">
         {% if bill.is_gst_bill %}
         <div class="notice-box" style="margin-bottom:8px">
-          <b>{{ bill.document_type or 'GST Tax Invoice' }} — Awaiting Final GST PDF Layout Approval</b>
+          <b>{{ bill.document_type or 'GST Tax Invoice' }}</b>
           <p>Seller GSTIN: {{ bill.seller_gstin or '—' }}{% if bill.customer_gstin %} · Buyer GSTIN: {{ bill.customer_gstin }}{% endif %} · Place of Supply: {{ bill.place_of_supply }} · Supply: {{ bill.supply_type or 'B2C' }}{% if bill.reverse_charge %} · Reverse Charge: Yes{% endif %}</p>
         </div>
         {% endif %}

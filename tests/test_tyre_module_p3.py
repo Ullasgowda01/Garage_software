@@ -288,6 +288,7 @@ class TyreModuleP3Tests(unittest.TestCase):
                 "part_rate": ["1200"],
                 "labour_name": ["Tyre Fitting"],
                 "labour_amount": ["150"],
+                "labour_gst_rate": ["18"],
             },
             follow_redirects=True,
         )
