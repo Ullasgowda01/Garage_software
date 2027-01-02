@@ -14,7 +14,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["instance", "backups", "tests", "webhook_receiver"],
+    excludes=["instance", "instance_dev_test", "backups", "tests", "webhook_receiver", "Images", "docs", "release", "installer"],
     noarchive=False,
 )
 
