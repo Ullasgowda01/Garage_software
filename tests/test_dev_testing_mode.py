@@ -120,7 +120,8 @@ class DevelopmentTestingModeTests(unittest.TestCase):
             self.assertAlmostEqual(float(tsale["total"]), 800.0, places=2)
 
         # Verify PDF in test_invoices/ with TEST watermark & footer & no GST
-        self.client.get(f"/sales/{tsale['id']}/pdf")
+        pdf_r = self.client.get(f"/sales/{tsale['id']}/pdf")
+        pdf_r.close()
         tpdf = self.root / "test_invoices" / f"sales_{tsale['invoice_no']}.pdf"
         self.assertTrue(tpdf.is_file())
         txt = self._pdf_text(tpdf)
@@ -368,7 +369,8 @@ class DevelopmentTestingModeTests(unittest.TestCase):
         self.assertEqual(sb["is_gst_bill"], 1)
         self.assertAlmostEqual(float(sb["tax_total"]), 0.0, places=2)
         self.assertAlmostEqual(float(sb["total"]), 400.0, places=2)
-        self.client.get(f"/sales/{sb['id']}/pdf")
+        sb_pdf_r = self.client.get(f"/sales/{sb['id']}/pdf")
+        sb_pdf_r.close()
         stxt = self._pdf_text(self.root / "test_invoices" / f"sales_{sb['invoice_no']}.pdf")
         self.assertIn("GST TAX INVOICE PREVIEW", stxt)
         self.assertIn("DEVELOPMENT PREVIEW - NOT VALID FOR TAX OR ACCOUNTING", stxt)

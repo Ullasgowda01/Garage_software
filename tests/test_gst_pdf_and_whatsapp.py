@@ -67,8 +67,9 @@ class GstPdfAndWhatsAppTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def _pdf_text(self, path: Path) -> str:
-        reader = PdfReader(str(path))
-        return "\n".join((page.extract_text() or "") for page in reader.pages)
+        with path.open("rb") as fh:
+            reader = PdfReader(fh)
+            return "\n".join((page.extract_text() or "") for page in reader.pages)
 
     def test_01_gst_sales_and_service_pdfs_and_customer_gstin_autofill(self) -> None:
         # Customer lookup API returns saved customer GSTIN
@@ -102,6 +103,7 @@ class GstPdfAndWhatsAppTests(unittest.TestCase):
         # Download Sales GST PDF and verify layout content
         pdf_resp = self.client.get(f"/sales/{sale['id']}/pdf")
         self.assertEqual(pdf_resp.status_code, 200)
+        pdf_resp.close()
         sale_pdf = garage_app.PDF_DIR / f"sales_{sale['invoice_no']}.pdf"
         txt = self._pdf_text(sale_pdf)
         self.assertIn("TAX INVOICE", txt)
@@ -143,6 +145,7 @@ class GstPdfAndWhatsAppTests(unittest.TestCase):
 
         srv_pdf_resp = self.client.get(f"/services/{srv['id']}/pdf")
         self.assertEqual(srv_pdf_resp.status_code, 200)
+        srv_pdf_resp.close()
         srv_pdf = garage_app.PDF_DIR / f"service_{srv['invoice_no']}.pdf"
         stxt = self._pdf_text(srv_pdf)
         self.assertIn("TAX INVOICE", stxt)
@@ -176,7 +179,8 @@ class GstPdfAndWhatsAppTests(unittest.TestCase):
             bos = conn.execute("SELECT * FROM sales ORDER BY id DESC LIMIT 1").fetchone()
             stock_before = float(conn.execute("SELECT qty FROM parts WHERE id=?", (self.part_taxable,)).fetchone()[0])
             sales_count_before = int(conn.execute("SELECT COUNT(*) FROM sales").fetchone()[0])
-        self.client.get(f"/sales/{bos['id']}/pdf")
+        bos_pdf_resp = self.client.get(f"/sales/{bos['id']}/pdf")
+        bos_pdf_resp.close()
         bos_txt = self._pdf_text(garage_app.PDF_DIR / f"sales_{bos['invoice_no']}.pdf")
         self.assertIn("BILL OF SUPPLY", bos_txt)
         self.assertNotIn("GST Rate Summary", bos_txt)

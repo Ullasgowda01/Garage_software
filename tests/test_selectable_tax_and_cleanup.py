@@ -247,7 +247,8 @@ class SelectableTaxAndCleanupTests(unittest.TestCase):
         self.assertAlmostEqual(float(sale_ex["sgst_total"]), 37.50, places=2)
         self.assertAlmostEqual(float(sale_ex["tax_total"]), 75.00, places=2)
         self.assertAlmostEqual(float(sale_ex["total"]), 1575.00, places=2)
-        self.client.get(f"/sales/{sale_ex['id']}/pdf")
+        ex_pdf_r = self.client.get(f"/sales/{sale_ex['id']}/pdf")
+        ex_pdf_r.close()
         with (garage_app.PDF_DIR / f"sales_{sale_ex['invoice_no']}.pdf").open("rb") as fh:
             pdf_txt = "\n".join((pg.extract_text() or "") for pg in PdfReader(fh).pages)
         self.assertIn("1,500.00", pdf_txt)

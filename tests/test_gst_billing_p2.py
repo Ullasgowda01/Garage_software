@@ -144,6 +144,7 @@ class GstBillingEligibilityAndCalcTests(unittest.TestCase):
         self.assertEqual(pdf_r.status_code, 200)
         self.assertEqual(pdf_r.mimetype, "application/pdf")
         self.assertTrue(pdf_r.data.startswith(b"%PDF-"))
+        pdf_r.close()
 
         # 6: Inter-state IGST (Maharashtra)
         self.client.post("/sales/new", data={
